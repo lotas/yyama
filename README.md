@@ -58,6 +58,34 @@ so the larger KV cache still fits.
 > prediction speedup is marginal and can occasionally garble markup in agent UIs — use
 > `gemma` for everyday work and reach for `mtp` only to benchmark.
 
+## API & images
+
+In `server` mode `llama-server` exposes an **OpenAI-compatible** REST API alongside the
+web UI, so any OpenAI client works — just point it at the local server with a throwaway
+key:
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://localhost:8080/v1", api_key="local")
+client.chat.completions.create(model="local", messages=[{"role": "user", "content": "hi"}])
+```
+
+Endpoints: `/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/v1/embeddings`.
+
+**Images / vision** work out of the box on the multimodal models (`gemma`, `mtp`) — the
+projector is loaded by default. Send an image the standard OpenAI way (useful for things
+like classification):
+
+```python
+client.chat.completions.create(model="local", messages=[{"role": "user", "content": [
+    {"type": "text", "text": "What's in this image?"},
+    {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,<...>"}},
+]}])
+```
+
+Set `YYAMA_NOMM=1` only when you want **text-only** use and would rather reclaim the
+projector's RAM (e.g. a coding agent on the 16 GB mini). Leave it unset to keep vision on.
+
 ## Settings
 
 Set in `~/.config/yyama.conf` (created by `yyama config`) or as environment variables.
