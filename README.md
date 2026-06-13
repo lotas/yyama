@@ -6,7 +6,9 @@ model, quant, and sane flags; a per-machine config file tunes it for the box you
 on (here: a 16 GB M4 mini for daily use and a 48 GB M4 Pro for the heavy quants).
 
 Every launch gets full Metal offload (`-ngl 99`), flash attention, `--mlock`
-(weights pinned in RAM), and native chat-template parsing (`--jinja`).
+(weights pinned in RAM), and native chat-template parsing (`--jinja`). Server mode
+also enables `--cache-reuse`, so a repeated system-prompt prefix is reused from the
+KV cache across requests — handy for agent loops.
 
 ## Requirements
 
@@ -52,6 +54,10 @@ Defaults use a conservative 8–16K context so they're safe on 16 GB. Run any mo
 its full trained window with `YYAMA_CTX=max`; on the mini pair it with `YYAMA_KV=q8_0`
 so the larger KV cache still fits.
 
+> **MTP note:** the `mtp` aliases are experimental. On Apple Silicon the multi-token-
+> prediction speedup is marginal and can occasionally garble markup in agent UIs — use
+> `gemma` for everyday work and reach for `mtp` only to benchmark.
+
 ## Settings
 
 Set in `~/.config/yyama.conf` (created by `yyama config`) or as environment variables.
@@ -62,10 +68,12 @@ active values.
 |---|---|---|
 | `LLAMA_CACHE` | `~/.cache/llama.cpp` | where models are downloaded / cached |
 | `YYAMA_HOST`  | `0.0.0.0`           | server bind address (`127.0.0.1` = localhost only) |
-| `YYAMA_PORT`  | `8080`              | server port |
+| `YYAMA_PORT`  | `8080`              | server port (set `11434` to mimic Ollama's API port) |
 | `THREADS`     | `8`                 | CPU threads |
 | `YYAMA_CTX`   | per-model default   | `max` = full native window, or an explicit token count |
 | `YYAMA_KV`    | `f16`               | KV-cache type; `q8_0` ~halves KV RAM, ~doubling usable context |
+| `YYAMA_NOMM`  | off (projector on)  | skip the multimodal projector on `gemma`/`mtp` for text-only use (frees RAM) |
+| `YYAMA_DRAFT` | none                | draft-model HF repo for speculative decoding (e.g. a 0.5B for the dense coder) |
 
 ## Tuning notes (M4)
 

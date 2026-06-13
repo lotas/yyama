@@ -16,6 +16,8 @@
 #   YYAMA_CTX=max    run at the model's full native context window (see `yyama list`).
 #   YYAMA_CTX=65536  pin an explicit context size (tokens).
 #   YYAMA_KV=q8_0    quantize the KV cache (~halves its RAM, ~doubles usable context).
+#   YYAMA_NOMM=1     skip the multimodal projector on gemma/mtp (text-only, frees RAM).
+#   YYAMA_DRAFT=<hf> speculative decoding with a small draft-model repo.
 #
 # Examples:
 #   yyama config                    # write a starter ~/.config/yyama.conf to edit
@@ -41,6 +43,8 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 : "${THREADS:=8}"
 : "${YYAMA_CTX:=}"   # blank = per-model default; 'max' = full native window
 : "${YYAMA_KV:=}"    # blank = f16 KV cache; e.g. q8_0 to fit larger contexts
+: "${YYAMA_NOMM:=}"  # set to skip the multimodal projector (text-only use)
+: "${YYAMA_DRAFT:=}" # optional draft-model repo for speculative decoding
 export LLAMA_CACHE
 
 # Flags applied to every model: full Metal offload, flash attention,
@@ -48,7 +52,7 @@ export LLAMA_CACHE
 COMMON="-ngl 99 --flash-attn on --mlock --jinja"
 
 usage() {
-  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -77,6 +81,14 @@ LLAMA_CACHE="${LLAMA_CACHE:-$HOME/.cache/llama.cpp}"
 # KV-cache type: blank = f16; 'q8_0' ~halves KV RAM so larger contexts fit
 # (relies on flash attention, which yyama always enables).
 #YYAMA_KV="${YYAMA_KV:-}"
+
+# Skip the multimodal projector on the omni models (gemma/mtp). Set to any
+# value for text-only / coding use to free that RAM:
+#YYAMA_NOMM="${YYAMA_NOMM:-}"
+
+# Speculative decoding: a small draft-model repo to pair with a dense model,
+# e.g. Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF:Q8_0 for the coder:
+#YYAMA_DRAFT="${YYAMA_DRAFT:-}"
 EOF
     echo "created $CONFIG"
   else
@@ -90,6 +102,8 @@ EOF
   echo "  THREADS     = $THREADS"
   echo "  YYAMA_CTX   = ${YYAMA_CTX:-(per-model default)}"
   echo "  YYAMA_KV    = ${YYAMA_KV:-(f16)}"
+  echo "  YYAMA_NOMM  = ${YYAMA_NOMM:-(load projector)}"
+  echo "  YYAMA_DRAFT = ${YYAMA_DRAFT:-(none)}"
 }
 
 # Print '*' if a .gguf matching glob $1 exists anywhere under LLAMA_CACHE, else ' '.
@@ -205,6 +219,14 @@ esac
 # relies on flash attention, which COMMON already enables.
 [ -n "$YYAMA_KV" ] && COMMON="$COMMON --cache-type-k $YYAMA_KV --cache-type-v $YYAMA_KV"
 
+# Text-only use of the multimodal models (gemma/mtp are omni GGUFs): skip the
+# vision/audio projector to free its RAM -- handy on 16GB for coding agents.
+[ -n "$YYAMA_NOMM" ] && COMMON="$COMMON --no-mmproj"
+
+# Optional speculative decoding with a small draft model, e.g.
+#   YYAMA_DRAFT=Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF:Q8_0  for the dense coder.
+[ -n "$YYAMA_DRAFT" ] && COMMON="$COMMON --hf-repo-draft $YYAMA_DRAFT"
+
 # Resolve binary + interactive flags by mode.
 # Server binds to 0.0.0.0:8080 by default so the other Mac on the LAN can reach it.
 # Override with YYAMA_HOST / YYAMA_PORT (set YYAMA_HOST=127.0.0.1 for localhost-only).
@@ -213,7 +235,9 @@ if [ "$MODE" = "cli" ]; then
   MODE_FLAGS="-cnv"
 else
   BIN="llama-server"
-  MODE_FLAGS="--host $YYAMA_HOST --port $YYAMA_PORT"
+  # --cache-reuse: reuse KV from a previous request when the prompt prefix matches
+  # (via KV shifting). Big win for agent loops that resend a large system prompt.
+  MODE_FLAGS="--host $YYAMA_HOST --port $YYAMA_PORT --cache-reuse 256"
 fi
 
 command -v "$BIN" >/dev/null 2>&1 || {
