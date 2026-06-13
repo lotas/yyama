@@ -5,12 +5,12 @@
 #   yyama list
 #   yyama            (prints help)
 #
-#   <model>  coder | reasoning | gemma | mtp
+#   <model>  fast | coder | reasoning | gemma | mtp   (append -max for the 48GB-class quant)
 #   [mode]   server (default, web UI at localhost:8080) | cli (terminal chat)
 #
 # Examples:
-#   yyama coder                 # serve the coder model + web UI
-#   yyama reasoning cli         # interactive terminal chat
+#   yyama coder                 # serve the 16GB-safe coder model + web UI
+#   yyama reasoning-max cli     # full-quality 35B MoE, terminal chat (48GB box)
 #   yyama gemma server --port 9090
 
 set -e
@@ -21,78 +21,117 @@ export LLAMA_CACHE
 
 THREADS=8
 
+# Flags applied to every model: full Metal offload, flash attention,
+# lock weights in RAM, and native (jinja) chat-template parsing.
+COMMON="-ngl 99 --flash-attn on --mlock --jinja"
+
 usage() {
-    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
-    exit "${1:-0}"
+  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
 }
 
 list_models() {
-    echo "Available models:"
-    echo "  coder      Qwen2.5-Coder-14B     Q5_K_M       fast coding & logic driver"
-    echo "  reasoning  Qwen3.6-35B-A3B (MoE) UD-Q4_K_M    frontier reasoning, max quality"
-    echo "  gemma      gemma-4-12b-it        UD-Q4_K_XL   balanced multimodal all-rounder"
-    echo "  mtp        Qwen3.6-27B-MTP       UD-Q3_K_L    experimental multi-token-prediction speed"
+  echo "Available models   (16GB: + fits  ~ tight  x needs 48GB)"
+  echo
+  echo "  fast           Qwen3-8B             UD-Q5_K_XL   5.9GB  +   snappy general model, thinking-capable"
+  echo "  coder          Qwen2.5-Coder-14B    Q5_K_M      10.5GB  +   fast coding & logic driver"
+  echo "  coder-max      Qwen2.5-Coder-14B    Q8_0        15.7GB  x   near-lossless coding"
+  echo "  reasoning      Qwen3.6-35B-A3B MoE  UD-Q2_K_XL  12.3GB  ~   frontier reasoning, 16GB-squeezed"
+  echo "  reasoning-max  Qwen3.6-35B-A3B MoE  UD-Q4_K_M   22.1GB  x   frontier reasoning, full quality"
+  echo "  gemma          gemma-4-12b-it       UD-Q4_K_XL   7.4GB  +   balanced multimodal all-rounder"
+  echo "  gemma-max      gemma-4-12b-it       UD-Q8_K_XL  ~13GB   ~   multimodal, near-lossless"
+  echo "  mtp            gemma-4-12b + MTP    UD-Q4_K_XL  ~7.9GB  +   MTP speculative-decoding speed test"
+  echo "  mtp-max        gemma-4-12b + MTP    UD-Q8_K_XL  ~13.5GB ~   MTP speed, near-lossless target"
 }
 
 [ $# -eq 0 ] && usage 0
 case "$1" in
-    list|-l|--list) list_models; exit 0 ;;
-    -h|--help)      usage 0 ;;
+list | -l | --list)
+  list_models
+  exit 0
+  ;;
+-h | --help) usage 0 ;;
 esac
 
-MODEL="$1"; shift
+MODEL="$1"
+shift
 
 # Optional mode (defaults to server). Only consume $1 if it names a mode.
 MODE="server"
 case "$1" in
-    server|cli) MODE="$1"; shift ;;
+server | cli)
+  MODE="$1"
+  shift
+  ;;
 esac
 
-# Per-model HF repo + tuned flags (from the README).
+# MTP speculative decoding flags (gemma's drafter is auto-discovered from -hf).
+# '-fit off' disables the memory-fitting probe that crashes the Gemma-4 MTP
+# drafter ("Gemma4Assistant requires ctx_other to be set").
+MTP="--spec-type draft-mtp --spec-draft-n-max 4 -fit off"
+
+# Per-model HF repo + ctx + any extra flags on top of COMMON.
 case "$MODEL" in
-    coder)
-        HF="Qwen/Qwen2.5-Coder-14B-Instruct-GGUF:Q5_K_M"
-        CTX=16384
-        MODEL_FLAGS="--flash-attn --mlock" ;;
-    reasoning|qwen36|qwen)
-        HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"
-        CTX=8192
-        MODEL_FLAGS="--flash-attn --mlock --jinja" ;;
-    gemma)
-        HF="unsloth/gemma-4-12b-it-GGUF:UD-Q4_K_XL"
-        CTX=8192
-        MODEL_FLAGS="--flash-attn --mlock" ;;
-    mtp)
-        HF="unsloth/Qwen3.6-27B-MTP-GGUF:UD-Q3_K_L"
-        CTX=4096
-        MODEL_FLAGS="--flash-attn --mlock --jinja --spec-type draft-mtp --spec-draft-n-max 2" ;;
-    *)
-        echo "error: unknown model '$MODEL'" >&2
-        echo >&2
-        list_models >&2
-        exit 1 ;;
+fast | small)
+  HF="unsloth/Qwen3-8B-GGUF:UD-Q5_K_XL"
+  CTX=16384 ;;
+coder)
+  HF="Qwen/Qwen2.5-Coder-14B-Instruct-GGUF:Q5_K_M"
+  CTX=16384 ;;
+coder-max)
+  HF="Qwen/Qwen2.5-Coder-14B-Instruct-GGUF:Q8_0"
+  CTX=16384 ;;
+reasoning | qwen36 | qwen)
+  HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL"
+  CTX=8192 ;;
+reasoning-max)
+  HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"
+  CTX=8192 ;;
+gemma)
+  HF="unsloth/gemma-4-12b-it-GGUF:UD-Q4_K_XL"
+  CTX=8192 ;;
+gemma-max)
+  HF="unsloth/gemma-4-12b-it-GGUF:UD-Q8_K_XL"
+  CTX=8192 ;;
+mtp)
+  HF="unsloth/gemma-4-12b-it-GGUF:UD-Q4_K_XL"
+  CTX=8192
+  EXTRA="$MTP" ;;
+mtp-max)
+  HF="unsloth/gemma-4-12b-it-GGUF:UD-Q8_K_XL"
+  CTX=8192
+  EXTRA="$MTP" ;;
+*)
+  echo "error: unknown model '$MODEL'" >&2
+  echo >&2
+  list_models >&2
+  exit 1
+  ;;
 esac
 
 # Resolve binary + interactive flags by mode.
+# Server binds to 0.0.0.0:8080 by default so the other Mac on the LAN can reach it.
+# Override with YYAMA_HOST / YYAMA_PORT (set YYAMA_HOST=127.0.0.1 for localhost-only).
 if [ "$MODE" = "cli" ]; then
-    BIN="llama-cli"
-    MODE_FLAGS="-cnv"
+  BIN="llama-cli"
+  MODE_FLAGS="-cnv"
 else
-    BIN="llama-server"
-    MODE_FLAGS=""
+  BIN="llama-server"
+  MODE_FLAGS="--host ${YYAMA_HOST:-0.0.0.0} --port ${YYAMA_PORT:-8080}"
 fi
 
 command -v "$BIN" >/dev/null 2>&1 || {
-    echo "error: '$BIN' not found on PATH. Install llama.cpp (e.g. brew install llama.cpp)." >&2
-    exit 127
+  echo "error: '$BIN' not found on PATH. Install llama.cpp (e.g. brew install llama.cpp)." >&2
+  exit 127
 }
 
 # Remaining args ("$@") are passed straight through to the binary.
 set -x
 exec "$BIN" \
-    -hf "$HF" \
-    --ctx-size "$CTX" \
-    --threads "$THREADS" \
-    $MODEL_FLAGS \
-    $MODE_FLAGS \
-    "$@"
+  -hf "$HF" \
+  --ctx-size "$CTX" \
+  --threads "$THREADS" \
+  $COMMON \
+  $EXTRA \
+  $MODE_FLAGS \
+  "$@"
