@@ -30,18 +30,30 @@ usage() {
   exit "${1:-0}"
 }
 
+# Print '*' if a .gguf matching glob $1 exists anywhere under LLAMA_CACHE, else ' '.
+# Recursive find covers both the flat cache and the HuggingFace hub layout.
+mark() {
+  case "$(find "$LLAMA_CACHE" -iname "$1" -print 2>/dev/null | head -n1)" in
+  ?*) printf '*' ;;
+  *) printf ' ' ;;
+  esac
+}
+
+# Print one catalog row: $1 = cache glob, $2 = the descriptive columns.
+row() { printf "  %s %s\n" "$(mark "$1")" "$2"; }
+
 list_models() {
-  echo "Available models   (16GB: + fits  ~ tight  x needs 48GB)"
+  echo "Available models   ('*' = cached in $LLAMA_CACHE   16GB: + fits  ~ tight  x needs 48GB)"
   echo
-  echo "  fast           Qwen3-8B             UD-Q5_K_XL   5.9GB  +   snappy general model, thinking-capable"
-  echo "  coder          Qwen2.5-Coder-14B    Q5_K_M      10.5GB  +   fast coding & logic driver"
-  echo "  coder-max      Qwen2.5-Coder-14B    Q8_0        15.7GB  x   near-lossless coding"
-  echo "  reasoning      Qwen3.6-35B-A3B MoE  UD-Q2_K_XL  12.3GB  ~   frontier reasoning, 16GB-squeezed"
-  echo "  reasoning-max  Qwen3.6-35B-A3B MoE  UD-Q4_K_M   22.1GB  x   frontier reasoning, full quality"
-  echo "  gemma          gemma-4-12b-it       UD-Q4_K_XL   7.4GB  +   balanced multimodal all-rounder"
-  echo "  gemma-max      gemma-4-12b-it       UD-Q8_K_XL  ~13GB   ~   multimodal, near-lossless"
-  echo "  mtp            gemma-4-12b + MTP    UD-Q4_K_XL  ~7.9GB  +   MTP speculative-decoding speed test"
-  echo "  mtp-max        gemma-4-12b + MTP    UD-Q8_K_XL  ~13.5GB ~   MTP speed, near-lossless target"
+  row "*Qwen3-8B-UD-Q5_K_XL*.gguf"          "fast           Qwen3-8B             UD-Q5_K_XL   5.9GB  +   snappy general model, thinking + tool calling"
+  row "*Coder-14B-Instruct-Q5_K_M*.gguf"    "coder          Qwen2.5-Coder-14B    Q5_K_M      10.5GB  +   fast coding & logic driver"
+  row "*Coder-14B-Instruct-Q8_0*.gguf"      "coder-max      Qwen2.5-Coder-14B    Q8_0        15.7GB  x   near-lossless coding"
+  row "*Qwen3.6-35B-A3B-UD-Q2_K_XL*.gguf"   "reasoning      Qwen3.6-35B-A3B MoE  UD-Q2_K_XL  12.3GB  ~   frontier reasoning, 16GB-squeezed"
+  row "*Qwen3.6-35B-A3B-UD-Q4_K_M*.gguf"    "reasoning-max  Qwen3.6-35B-A3B MoE  UD-Q4_K_M   22.1GB  x   frontier reasoning, full quality"
+  row "*gemma-4-12b-it-UD-Q4_K_XL*.gguf"    "gemma          gemma-4-12b-it       UD-Q4_K_XL   7.4GB  +   balanced multimodal all-rounder"
+  row "*gemma-4-12b-it-UD-Q8_K_XL*.gguf"    "gemma-max      gemma-4-12b-it       UD-Q8_K_XL  ~13GB   ~   multimodal, near-lossless"
+  row "*gemma-4-12b-it-UD-Q4_K_XL*.gguf"    "mtp            gemma-4-12b + MTP    UD-Q4_K_XL  ~7.9GB  +   MTP speculative-decoding speed test"
+  row "*gemma-4-12b-it-UD-Q8_K_XL*.gguf"    "mtp-max        gemma-4-12b + MTP    UD-Q8_K_XL  ~13.5GB ~   MTP speed, near-lossless target"
 }
 
 [ $# -eq 0 ] && usage 0
