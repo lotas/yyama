@@ -9,14 +9,19 @@
 #   <model>  fast | coder | reasoning | gemma | mtp   (append -max for the 48GB-class quant)
 #   [mode]   server (default, web UI at localhost:8080) | cli (terminal chat)
 #
-# Config (per machine): set LLAMA_CACHE, YYAMA_HOST, YYAMA_PORT, THREADS in
-#   ~/.config/yyama.conf  (override the path with $YYAMA_CONFIG).
+# Config (per machine): set LLAMA_CACHE, YYAMA_HOST, YYAMA_PORT, THREADS,
+#   YYAMA_CTX, YYAMA_KV in ~/.config/yyama.conf (override path with $YYAMA_CONFIG).
 #   Precedence: environment variable > config file > built-in default.
 #
+#   YYAMA_CTX=max    run at the model's full native context window (see `yyama list`).
+#   YYAMA_CTX=65536  pin an explicit context size (tokens).
+#   YYAMA_KV=q8_0    quantize the KV cache (~halves its RAM, ~doubles usable context).
+#
 # Examples:
-#   yyama config                # write a starter ~/.config/yyama.conf to edit
-#   yyama coder                 # serve the 16GB-safe coder model + web UI
-#   yyama reasoning-max cli     # full-quality 35B MoE, terminal chat (48GB box)
+#   yyama config                    # write a starter ~/.config/yyama.conf to edit
+#   yyama coder                     # serve the 16GB-safe coder model + web UI
+#   yyama reasoning-max cli         # full-quality 35B MoE, terminal chat (48GB box)
+#   YYAMA_CTX=max YYAMA_KV=q8_0 yyama gemma   # full native context, KV-quantized
 
 set -e
 
@@ -34,6 +39,8 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 : "${YYAMA_HOST:=0.0.0.0}"
 : "${YYAMA_PORT:=8080}"
 : "${THREADS:=8}"
+: "${YYAMA_CTX:=}"   # blank = per-model default; 'max' = full native window
+: "${YYAMA_KV:=}"    # blank = f16 KV cache; e.g. q8_0 to fit larger contexts
 export LLAMA_CACHE
 
 # Flags applied to every model: full Metal offload, flash attention,
@@ -41,7 +48,7 @@ export LLAMA_CACHE
 COMMON="-ngl 99 --flash-attn on --mlock --jinja"
 
 usage() {
-  sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -62,6 +69,14 @@ LLAMA_CACHE="${LLAMA_CACHE:-$HOME/.cache/llama.cpp}"
 
 # CPU threads:
 #THREADS="${THREADS:-8}"
+
+# Context window: blank = per-model default; 'max' = the model's full native
+# window (loaded from the GGUF); or an explicit token count like 65536.
+#YYAMA_CTX="${YYAMA_CTX:-}"
+
+# KV-cache type: blank = f16; 'q8_0' ~halves KV RAM so larger contexts fit
+# (relies on flash attention, which yyama always enables).
+#YYAMA_KV="${YYAMA_KV:-}"
 EOF
     echo "created $CONFIG"
   else
@@ -73,6 +88,8 @@ EOF
   echo "  YYAMA_HOST  = $YYAMA_HOST"
   echo "  YYAMA_PORT  = $YYAMA_PORT"
   echo "  THREADS     = $THREADS"
+  echo "  YYAMA_CTX   = ${YYAMA_CTX:-(per-model default)}"
+  echo "  YYAMA_KV    = ${YYAMA_KV:-(f16)}"
 }
 
 # Print '*' if a .gguf matching glob $1 exists anywhere under LLAMA_CACHE, else ' '.
@@ -89,16 +106,20 @@ row() { printf "  %s %s\n" "$(mark "$1")" "$2"; }
 
 list_models() {
   echo "Available models   ('*' = cached in $LLAMA_CACHE   16GB: + fits  ~ tight  x needs 48GB)"
+  echo "                   'native' = full trained context window; run it with  YYAMA_CTX=max"
   echo
-  row "*Qwen3-8B-UD-Q5_K_XL*.gguf"          "fast           Qwen3-8B             UD-Q5_K_XL   5.9GB  +   snappy general model, thinking + tool calling"
-  row "*Coder-14B-Instruct-Q5_K_M*.gguf"    "coder          Qwen2.5-Coder-14B    Q5_K_M      10.5GB  +   fast coding & logic driver"
-  row "*Coder-14B-Instruct-Q8_0*.gguf"      "coder-max      Qwen2.5-Coder-14B    Q8_0        15.7GB  x   near-lossless coding"
-  row "*Qwen3.6-35B-A3B-UD-Q2_K_XL*.gguf"   "reasoning      Qwen3.6-35B-A3B MoE  UD-Q2_K_XL  12.3GB  ~   frontier reasoning, 16GB-squeezed"
-  row "*Qwen3.6-35B-A3B-UD-Q4_K_M*.gguf"    "reasoning-max  Qwen3.6-35B-A3B MoE  UD-Q4_K_M   22.1GB  x   frontier reasoning, full quality"
-  row "*gemma-4-12b-it-UD-Q4_K_XL*.gguf"    "gemma          gemma-4-12b-it       UD-Q4_K_XL   7.4GB  +   balanced multimodal all-rounder"
-  row "*gemma-4-12b-it-UD-Q8_K_XL*.gguf"    "gemma-max      gemma-4-12b-it       UD-Q8_K_XL  ~13GB   ~   multimodal, near-lossless"
-  row "*gemma-4-12b-it-UD-Q4_K_XL*.gguf"    "mtp            gemma-4-12b + MTP    UD-Q4_K_XL  ~7.9GB  +   MTP speculative-decoding speed test"
-  row "*gemma-4-12b-it-UD-Q8_K_XL*.gguf"    "mtp-max        gemma-4-12b + MTP    UD-Q8_K_XL  ~13.5GB ~   MTP speed, near-lossless target"
+  row "*Qwen3-8B-UD-Q5_K_XL*.gguf"          "fast           Qwen3-8B             UD-Q5_K_XL   5.9GB  +   native 32K (128K YaRN)   snappy general model, thinking + tool calling"
+  row "*Coder-14B-Instruct-Q5_K_M*.gguf"    "coder          Qwen2.5-Coder-14B    Q5_K_M      10.5GB  +   native 32K (128K YaRN)   fast coding & logic driver"
+  row "*Coder-14B-Instruct-Q8_0*.gguf"      "coder-max      Qwen2.5-Coder-14B    Q8_0        15.7GB  x   native 32K (128K YaRN)   near-lossless coding"
+  row "*Qwen3.6-35B-A3B-UD-Q2_K_XL*.gguf"   "reasoning      Qwen3.6-35B-A3B MoE  UD-Q2_K_XL  12.3GB  ~   native 256K (1M YaRN)    frontier reasoning, 16GB-squeezed"
+  row "*Qwen3.6-35B-A3B-UD-Q4_K_M*.gguf"    "reasoning-max  Qwen3.6-35B-A3B MoE  UD-Q4_K_M   22.1GB  x   native 256K (1M YaRN)    frontier reasoning, full quality"
+  row "*gemma-4-12b-it-UD-Q4_K_XL*.gguf"    "gemma          gemma-4-12b-it       UD-Q4_K_XL   7.4GB  +   native 256K              balanced multimodal all-rounder"
+  row "*gemma-4-12b-it-UD-Q8_K_XL*.gguf"    "gemma-max      gemma-4-12b-it       UD-Q8_K_XL  ~13GB   ~   native 256K              multimodal, near-lossless"
+  row "*gemma-4-12b-it-UD-Q4_K_XL*.gguf"    "mtp            gemma-4-12b + MTP    UD-Q4_K_XL  ~7.9GB  +   native 256K              MTP speculative-decoding speed test"
+  row "*gemma-4-12b-it-UD-Q8_K_XL*.gguf"    "mtp-max        gemma-4-12b + MTP    UD-Q8_K_XL  ~13.5GB ~   native 256K              MTP speed, near-lossless target"
+  echo
+  echo "  Defaults are 16GB-safe. For the full window:  YYAMA_CTX=max yyama <model>"
+  echo "  On 16GB pair it with  YYAMA_KV=q8_0  so the larger KV cache still fits."
 }
 
 [ $# -eq 0 ] && usage 0
@@ -169,6 +190,20 @@ mtp-max)
   exit 1
   ;;
 esac
+
+# Context-size override (YYAMA_CTX). 'max' -> 0, which makes llama.cpp load the
+# model's full trained window (n_ctx_train) straight from the GGUF -- so it stays
+# correct as models change, without hard-coding token counts here.
+case "$YYAMA_CTX" in
+"") ;;                  # unset: keep the 16GB-safe per-model default
+max | full) CTX=0 ;;
+*) CTX="$YYAMA_CTX" ;;  # explicit token count
+esac
+
+# Optional KV-cache quantization (YYAMA_KV, e.g. q8_0) so large contexts fit in
+# RAM. Halving the KV cache roughly doubles the context a given machine can hold;
+# relies on flash attention, which COMMON already enables.
+[ -n "$YYAMA_KV" ] && COMMON="$COMMON --cache-type-k $YYAMA_KV --cache-type-v $YYAMA_KV"
 
 # Resolve binary + interactive flags by mode.
 # Server binds to 0.0.0.0:8080 by default so the other Mac on the LAN can reach it.
