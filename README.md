@@ -1,95 +1,76 @@
-For a balanced setup of speed and quality on a 16GB Mac Mini M4, you want a mix of high-speed drivers, a highly optimized reasoning model, and a heavyweight model squeezed down to its absolute limit using Unsloth's advanced quants.
+# yyama
 
-Because you are using modern `llama.cpp`, you can take advantage of explicit token limits, the native chat template parser (`--jinja`), flash attention (`-fa`), and multi-token prediction (`--spec-type draft-mtp`) flags.
+A tiny POSIX-`sh` wrapper around [`llama.cpp`](https://github.com/ggml-org/llama.cpp)
+for running a curated set of local models on Apple Silicon. One command picks the
+model, quant, and sane flags; a per-machine config file tunes it for the box you're
+on (here: a 16 GB M4 mini for daily use and a 48 GB M4 Pro for the heavy quants).
 
-Here are the optimal startup commands for the best latest models within your memory budget.
+Every launch gets full Metal offload (`-ngl 99`), flash attention, `--mlock`
+(weights pinned in RAM), and native chat-template parsing (`--jinja`).
 
----
+## Requirements
 
-### 1. The High-Speed Coding & Logic Driver
+- `llama.cpp` on `PATH` (`llama-server`, `llama-cli`) — e.g. `brew install llama.cpp`
+- Models download from Hugging Face on first run into `LLAMA_CACHE`.
 
-**Model:** `Qwen/Qwen2.5-Coder-14B-Instruct-GGUF` (or Qwen 3.5/3.6 equivalents if available in 14B)
+## Usage
 
-* **The Mix:** ~75% speed / 85% quality.
-* **Why:** At 14B parameters with a solid `Q5_K_M` quant, this is the sweet spot for the M4. It flies at roughly 40+ tokens/sec, acts as a tier-1 code generator, and leaves plenty of remaining overhead to safely expand your context window to 16k without swapping.
-
-```bash
-LLAMA_CACHE="models" ./llama-server \
-    -hf Qwen/Qwen2.5-Coder-14B-Instruct-GGUF:Q5_K_M \
-    --ctx-size 16384 \
-    --threads 8 \
-    --flash-attn \
-    --mlock
-
+```sh
+yyama <model> [mode] [extra llama args...]
+yyama list      # catalog + which models are cached
+yyama config    # create / show ~/.config/yyama.conf
+yyama           # help
 ```
 
----
+- `<model>` — an alias from the table below; append `-max` for the 48 GB-class quant.
+- `[mode]` — `server` (default; web UI at <http://localhost:8080>) or `cli` (terminal chat).
+- Anything after that is passed straight through to `llama.cpp`.
 
-### 2. The Frontier Reasoning Heavyweight (Max Quality)
-
-**Model:** `unsloth/Qwen3.6-35B-A3B-GGUF`
-
-* **The Mix:** ~40% speed / 98% quality.
-* **Why:** This is a **Mixture of Experts (MoE)** model. It has a 35B total capacity but only activates **3B parameters per token**. Unsloth's `UD-Q4_K_M` quant drops the weight footprint right into the ~11GB range. It gives you elite, frontier-level agentic reasoning while keeping execution highly nimble due to the low active parameter count.
-* *Note: If you run a Qwen 3.6 model, remember that --jinja helps parse the structural thinking tokens correctly.*
-
-```bash
-LLAMA_CACHE="models" ./llama-server \
-    -hf unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M \
-    --ctx-size 8192 \
-    --threads 8 \
-    --flash-attn \
-    --mlock \
-    --jinja
-
+```sh
+yyama coder                                # 16 GB-safe coder + web UI
+yyama reasoning-max cli                    # full-quality 35B MoE, terminal chat (48 GB)
+YYAMA_CTX=max YYAMA_KV=q8_0 yyama gemma     # full native context, KV-quantized
 ```
 
----
+## Models
 
-### 3. The Multimodal & Agentic Specialist (Balanced All-Rounder)
+Fit on 16 GB: `+` fits · `~` tight · `x` needs 48 GB.
 
-**Model:** `unsloth/gemma-4-12b-it-GGUF` (Google Gemma 4)
+| alias | model | quant | size | 16 GB | native context |
+|---|---|---|---|:---:|---|
+| `fast`          | Qwen3-8B              | UD-Q5_K_XL | 5.9 GB  | `+` | 32K (128K YaRN) |
+| `coder`         | Qwen2.5-Coder-14B    | Q5_K_M     | 10.5 GB | `+` | 32K (128K YaRN) |
+| `coder-max`     | Qwen2.5-Coder-14B    | Q8_0       | 15.7 GB | `x` | 32K (128K YaRN) |
+| `reasoning`     | Qwen3.6-35B-A3B MoE  | UD-Q2_K_XL | 12.3 GB | `~` | 256K (1M YaRN) |
+| `reasoning-max` | Qwen3.6-35B-A3B MoE  | UD-Q4_K_M  | 22.1 GB | `x` | 256K (1M YaRN) |
+| `gemma`         | gemma-4-12b-it       | UD-Q4_K_XL | 7.4 GB  | `+` | 256K |
+| `gemma-max`     | gemma-4-12b-it       | UD-Q8_K_XL | ~13 GB  | `~` | 256K |
+| `mtp`           | gemma-4-12b-it + MTP | UD-Q4_K_XL | ~7.9 GB | `+` | 256K |
+| `mtp-max`       | gemma-4-12b-it + MTP | UD-Q8_K_XL | ~13.5 GB| `~` | 256K |
 
-* **The Mix:** ~60% speed / 90% quality.
-* **Why:** Google explicitly optimized the 12B variant of Gemma 4 for local 16GB systems. It handles complex instruction following, multi-turn chat tracking, and system tool use natively. The Unsloth `UD-Q4_K_XL` quant fits beautifully within 7-8GB of your VRAM footprint, leaving your Mac highly responsive for other tasks while running.
+Defaults use a conservative 8–16K context so they're safe on 16 GB. Run any model at
+its full trained window with `YYAMA_CTX=max`; on the mini pair it with `YYAMA_KV=q8_0`
+so the larger KV cache still fits.
 
-```bash
-LLAMA_CACHE="models" ./llama-server \
-    -hf unsloth/gemma-4-12b-it-GGUF:UD-Q4_K_XL \
-    --ctx-size 8192 \
-    --threads 8 \
-    --flash-attn \
-    --mlock
+## Settings
 
-```
+Set in `~/.config/yyama.conf` (created by `yyama config`) or as environment variables.
+Precedence: **env var > config file > built-in default**. `yyama config` prints the
+active values.
 
----
+| variable | default | meaning |
+|---|---|---|
+| `LLAMA_CACHE` | `~/.cache/llama.cpp` | where models are downloaded / cached |
+| `YYAMA_HOST`  | `0.0.0.0`           | server bind address (`127.0.0.1` = localhost only) |
+| `YYAMA_PORT`  | `8080`              | server port |
+| `THREADS`     | `8`                 | CPU threads |
+| `YYAMA_CTX`   | per-model default   | `max` = full native window, or an explicit token count |
+| `YYAMA_KV`    | `f16`               | KV-cache type; `q8_0` ~halves KV RAM, ~doubling usable context |
 
-### 4. Experimental Tier: The MTP Speed Freak (Pushing the Bounds)
+## Tuning notes (M4)
 
-**Model:** `unsloth/Qwen3.6-27B-MTP-GGUF`
-
-* **The Mix:** ~120% speed / 92% quality (at a lower quant).
-* **Why:** If you want to play with the latest `llama.cpp` performance optimizations, run a 27B dense model at a tighter 3-bit quant combined with Multi-Token Prediction. The flags tell the engine to draft and accept up to 2 extra tokens simultaneously per cycle.
-
-```bash
-LLAMA_CACHE="models" ./llama-server \
-    -hf unsloth/Qwen3.6-27B-MTP-GGUF:UD-Q3_K_L \
-    --ctx-size 4096 \
-    --threads 8 \
-    --flash-attn \
-    --mlock \
-    --jinja \
-    --spec-type draft-mtp \
-    --spec-draft-n-max 2
-
-```
-
-*(Keep `--ctx-size` tight at 4096 here; MTP structures introduce an additional 1GB RAM buffer overhead).*
-
-### Key Performance Tuning Tips for Your M4:
-
-1. **`--threads 8`**: The M4 chip alternates core structures, but assigning 8 threads hits the sweet spot for the matrix multiplication engine without inducing scheduling thrashing.
-2. **`--flash-attn` (`-fa`)**: Always leave this on. It significantly cuts down the memory growth of your KV cache as conversation threads get longer.
-3. **`--mlock`**: Essential on a 16GB machine. If macOS tries to dynamically manage memory while you use a heavy browser or IDE session alongside your server, `--mlock` locks the model into active RAM so execution speeds don't plummet off a cliff.
-
+- **`--flash-attn`** keeps KV-cache growth in check as conversations get longer.
+- **`--mlock`** pins weights in RAM so macOS doesn't page the model out under memory
+  pressure — essential on the 16 GB box.
+- On 16 GB, if a large context bumps the default Metal GPU cap, raise the wired limit:
+  `sudo sysctl iogpu.wired_limit_mb=13000`.
