@@ -6,7 +6,7 @@
 #   yyama config             (create / show the config file)
 #   yyama                    (prints help)
 #
-#   <model>  fast | coder | reasoning | gemma | mtp   (append -max for the 48GB-class quant)
+#   <model>  nano | fast | coder | reasoning | gemma | vision | mtp   (append -max for the 48GB-class quant)
 #   [mode]   server (default, web UI at localhost:8080) | cli (terminal chat)
 #
 # Config (per machine): set LLAMA_CACHE, YYAMA_HOST, YYAMA_PORT, THREADS,
@@ -122,6 +122,8 @@ list_models() {
   echo "Available models   ('*' = cached in $LLAMA_CACHE   16GB: + fits  ~ tight  x needs 48GB)"
   echo "                   'native' = full trained context window; run it with  YYAMA_CTX=max"
   echo
+  row "*Qwen3.5-4B-UD-Q5_K_XL*.gguf"        "nano           Qwen3.5-4B           UD-Q5_K_XL   3.25GB +   native 256K (1M YaRN)    tiny tool-caller, thinking + tool calling"
+  row "*Qwen3.5-4B-Q8_0*.gguf"              "nano-max       Qwen3.5-4B           Q8_0         4.48GB +   native 256K (1M YaRN)    tiny tool-caller, near-lossless"
   row "*Qwen3-8B-UD-Q5_K_XL*.gguf"          "fast           Qwen3-8B             UD-Q5_K_XL   5.9GB  +   native 32K (128K YaRN)   snappy general model, thinking + tool calling"
   row "*Coder-14B-Instruct-Q5_K_M*.gguf"    "coder          Qwen2.5-Coder-14B    Q5_K_M      10.5GB  +   native 32K (128K YaRN)   fast coding & logic driver"
   row "*Coder-14B-Instruct-Q8_0*.gguf"      "coder-max      Qwen2.5-Coder-14B    Q8_0        15.7GB  x   native 32K (128K YaRN)   near-lossless coding"
@@ -129,6 +131,7 @@ list_models() {
   row "*Qwen3.6-35B-A3B-UD-Q4_K_M*.gguf"    "reasoning-max  Qwen3.6-35B-A3B MoE  UD-Q4_K_M   22.1GB  x   native 256K (1M YaRN)    frontier reasoning, full quality"
   row "*gemma-4-12b-it-UD-Q4_K_XL*.gguf"    "gemma          gemma-4-12b-it       UD-Q4_K_XL   7.4GB  +   native 256K              balanced multimodal all-rounder"
   row "*gemma-4-12b-it-UD-Q8_K_XL*.gguf"    "gemma-max      gemma-4-12b-it       UD-Q8_K_XL  ~13GB   ~   native 256K              multimodal, near-lossless"
+  row "*gemma-4-E4B-it-UD-Q4_K_XL*.gguf"    "vision         gemma-4-E4B-it       UD-Q4_K_XL  ~5.1GB  +   native 128K              tiny multimodal + tool calling (image/audio in)"
   row "*gemma-4-12b-it-UD-Q4_K_XL*.gguf"    "mtp            gemma-4-12b + MTP    UD-Q4_K_XL  ~7.9GB  +   native 256K              MTP speculative-decoding speed test"
   row "*gemma-4-12b-it-UD-Q8_K_XL*.gguf"    "mtp-max        gemma-4-12b + MTP    UD-Q8_K_XL  ~13.5GB ~   native 256K              MTP speed, near-lossless target"
   echo
@@ -168,6 +171,12 @@ MTP="--spec-type draft-mtp --spec-draft-n-max 4 -fit off"
 
 # Per-model HF repo + ctx + any extra flags on top of COMMON.
 case "$MODEL" in
+nano)
+  HF="unsloth/Qwen3.5-4B-GGUF:UD-Q5_K_XL"
+  CTX=16384 ;;
+nano-max)
+  HF="unsloth/Qwen3.5-4B-GGUF:Q8_0"
+  CTX=16384 ;;
 fast | small)
   HF="unsloth/Qwen3-8B-GGUF:UD-Q5_K_XL"
   CTX=16384 ;;
@@ -188,6 +197,9 @@ gemma)
   CTX=8192 ;;
 gemma-max)
   HF="unsloth/gemma-4-12b-it-GGUF:UD-Q8_K_XL"
+  CTX=8192 ;;
+vision)
+  HF="unsloth/gemma-4-E4B-it-GGUF:UD-Q4_K_XL"
   CTX=8192 ;;
 mtp)
   HF="unsloth/gemma-4-12b-it-GGUF:UD-Q4_K_XL"

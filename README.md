@@ -40,6 +40,8 @@ Fit on 16 GB: `+` fits · `~` tight · `x` needs 48 GB.
 
 | alias | model | quant | size | 16 GB | native context |
 |---|---|---|---|:---:|---|
+| `nano`          | Qwen3.5-4B            | UD-Q5_K_XL | 3.25 GB | `+` | 256K (1M YaRN) |
+| `nano-max`      | Qwen3.5-4B            | Q8_0       | 4.48 GB | `+` | 256K (1M YaRN) |
 | `fast`          | Qwen3-8B              | UD-Q5_K_XL | 5.9 GB  | `+` | 32K (128K YaRN) |
 | `coder`         | Qwen2.5-Coder-14B    | Q5_K_M     | 10.5 GB | `+` | 32K (128K YaRN) |
 | `coder-max`     | Qwen2.5-Coder-14B    | Q8_0       | 15.7 GB | `x` | 32K (128K YaRN) |
@@ -47,8 +49,13 @@ Fit on 16 GB: `+` fits · `~` tight · `x` needs 48 GB.
 | `reasoning-max` | Qwen3.6-35B-A3B MoE  | UD-Q4_K_M  | 22.1 GB | `x` | 256K (1M YaRN) |
 | `gemma`         | gemma-4-12b-it       | UD-Q4_K_XL | 7.4 GB  | `+` | 256K |
 | `gemma-max`     | gemma-4-12b-it       | UD-Q8_K_XL | ~13 GB  | `~` | 256K |
+| `vision`        | gemma-4-E4B-it       | UD-Q4_K_XL | ~5.1 GB | `+` | 128K |
 | `mtp`           | gemma-4-12b-it + MTP | UD-Q4_K_XL | ~7.9 GB | `+` | 256K |
 | `mtp-max`       | gemma-4-12b-it + MTP | UD-Q8_K_XL | ~13.5 GB| `~` | 256K |
+
+`nano` (Qwen3.5-4B) is the smallest all-round **tool-caller** (with thinking); `vision`
+(gemma-4-E4B) is a tiny multimodal model that also takes **image/audio** input — handy
+as a lightweight classifier. Every instruct model here supports tool calling via `--jinja`.
 
 Defaults use a conservative 8–16K context so they're safe on 16 GB. Run any model at
 its full trained window with `YYAMA_CTX=max`; on the mini pair it with `YYAMA_KV=q8_0`
