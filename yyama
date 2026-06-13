@@ -3,31 +3,76 @@
 # Usage:
 #   yyama <model> [mode] [extra llama args...]
 #   yyama list
-#   yyama            (prints help)
+#   yyama config             (create / show the config file)
+#   yyama                    (prints help)
 #
 #   <model>  fast | coder | reasoning | gemma | mtp   (append -max for the 48GB-class quant)
 #   [mode]   server (default, web UI at localhost:8080) | cli (terminal chat)
 #
+# Config (per machine): set LLAMA_CACHE, YYAMA_HOST, YYAMA_PORT, THREADS in
+#   ~/.config/yyama.conf  (override the path with $YYAMA_CONFIG).
+#   Precedence: environment variable > config file > built-in default.
+#
 # Examples:
+#   yyama config                # write a starter ~/.config/yyama.conf to edit
 #   yyama coder                 # serve the 16GB-safe coder model + web UI
 #   yyama reasoning-max cli     # full-quality 35B MoE, terminal chat (48GB box)
-#   yyama gemma server --port 9090
 
 set -e
 
-# Shared model cache (override by exporting LLAMA_CACHE before calling).
-: "${LLAMA_CACHE:=/Volumes/NvmeStorage/ollama}"
-export LLAMA_CACHE
+# --- Configuration -------------------------------------------------------
+# Default location used by `yyama config`; searched first when loading.
+CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 
-THREADS=8
+# Load the config file if present. It is a shell snippet that may set
+# LLAMA_CACHE / YYAMA_HOST / YYAMA_PORT / THREADS. Writing values as
+# VAR="${VAR:-...}" lets an exported environment variable take precedence.
+[ -f "$CONFIG" ] && . "$CONFIG"
+
+# Built-in fallbacks (used only if neither environment nor config set them).
+: "${LLAMA_CACHE:=$HOME/.cache/llama.cpp}"
+: "${YYAMA_HOST:=0.0.0.0}"
+: "${YYAMA_PORT:=8080}"
+: "${THREADS:=8}"
+export LLAMA_CACHE
 
 # Flags applied to every model: full Metal offload, flash attention,
 # lock weights in RAM, and native (jinja) chat-template parsing.
 COMMON="-ngl 99 --flash-attn on --mlock --jinja"
 
 usage() {
-  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
+}
+
+# Create a starter config (if missing) and show the active settings.
+edit_config() {
+  if [ ! -f "$CONFIG" ]; then
+    mkdir -p "$(dirname "$CONFIG")"
+    cat >"$CONFIG" <<'EOF'
+# yyama configuration -- sourced by the launcher.
+# Each value is a default; an exported environment variable overrides it.
+
+# Where models are downloaded / cached:
+LLAMA_CACHE="${LLAMA_CACHE:-$HOME/.cache/llama.cpp}"
+
+# Server bind address / port (0.0.0.0 = reachable on the LAN):
+#YYAMA_HOST="${YYAMA_HOST:-0.0.0.0}"
+#YYAMA_PORT="${YYAMA_PORT:-8080}"
+
+# CPU threads:
+#THREADS="${THREADS:-8}"
+EOF
+    echo "created $CONFIG"
+  else
+    echo "config: $CONFIG"
+  fi
+  echo
+  echo "active settings:"
+  echo "  LLAMA_CACHE = $LLAMA_CACHE"
+  echo "  YYAMA_HOST  = $YYAMA_HOST"
+  echo "  YYAMA_PORT  = $YYAMA_PORT"
+  echo "  THREADS     = $THREADS"
 }
 
 # Print '*' if a .gguf matching glob $1 exists anywhere under LLAMA_CACHE, else ' '.
@@ -60,6 +105,10 @@ list_models() {
 case "$1" in
 list | -l | --list)
   list_models
+  exit 0
+  ;;
+config | --config)
+  edit_config
   exit 0
   ;;
 -h | --help) usage 0 ;;
@@ -129,7 +178,7 @@ if [ "$MODE" = "cli" ]; then
   MODE_FLAGS="-cnv"
 else
   BIN="llama-server"
-  MODE_FLAGS="--host ${YYAMA_HOST:-0.0.0.0} --port ${YYAMA_PORT:-8080}"
+  MODE_FLAGS="--host $YYAMA_HOST --port $YYAMA_PORT"
 fi
 
 command -v "$BIN" >/dev/null 2>&1 || {
