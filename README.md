@@ -47,6 +47,7 @@ Fit on 16 GB: `+` fits · `~` tight · `x` needs 48 GB.
 | `coder-max`     | Qwen2.5-Coder-14B    | Q8_0       | 15.7 GB | `x` | 32K (128K YaRN) |
 | `reasoning`     | Qwen3.6-35B-A3B MoE  | UD-Q2_K_XL | 12.3 GB | `~` | 256K (1M YaRN) |
 | `reasoning-max` | Qwen3.6-35B-A3B MoE  | UD-Q4_K_M  | 22.1 GB | `x` | 256K (1M YaRN) |
+| `reasoning-xl`  | Qwen3-Next-80B-A3B   | UD-Q3_K_XL | 35.6 GB | `x` | 256K |
 | `gemma`         | gemma-4-12b-it       | UD-Q4_K_XL | 7.4 GB  | `+` | 256K |
 | `gemma-max`     | gemma-4-12b-it       | UD-Q8_K_XL | ~13 GB  | `~` | 256K |
 | `vision`        | gemma-4-E4B-it       | UD-Q4_K_XL | ~5.1 GB | `+` | 128K |
@@ -57,6 +58,11 @@ Fit on 16 GB: `+` fits · `~` tight · `x` needs 48 GB.
 (gemma-4-E4B) is a tiny multimodal model that also takes **image/audio** input — handy
 as a lightweight classifier. Every instruct model here supports tool calling via `--jinja`.
 
+`reasoning-xl` (Qwen3-Next-80B-A3B) is the largest model that fits a 48 GB box: an 80B MoE
+with only ~3B active params, so it keeps the same speed class as `reasoning-max` but with
+far more knowledge. Its hybrid architecture is still young in `llama.cpp`, though — on
+Apple Silicon it currently runs much faster under **MLX** (see [`yyama-mlx`](#mlx-backend--yyama-mlx)).
+
 Defaults use a conservative 8–16K context so they're safe on 16 GB. Run any model at
 its full trained window with `YYAMA_CTX=max`; on the mini pair it with `YYAMA_KV=q8_0`
 so the larger KV cache still fits.
@@ -64,6 +70,44 @@ so the larger KV cache still fits.
 > **MTP note:** the `mtp` aliases are experimental. On Apple Silicon the multi-token-
 > prediction speedup is marginal and can occasionally garble markup in agent UIs — use
 > `gemma` for everyday work and reach for `mtp` only to benchmark.
+
+## MLX backend — `yyama-mlx`
+
+`llama.cpp` uses its own **Metal** backend (hand-written compute shaders); it does *not*
+use [MLX](https://github.com/ml-explore/mlx), Apple's array framework built around unified
+memory and the Neural Accelerators. For most models the two are close, but for the newest
+MoE architectures (e.g. Qwen3-Next) MLX is currently **~2× faster** on Apple Silicon, since
+`llama.cpp`'s support for them is still maturing.
+
+`yyama-mlx` is the MLX-only companion. It needs no install beyond [`uv`](https://docs.astral.sh/uv/)
+(`brew install uv`) — each launch runs `mlx-lm` in an ephemeral environment via `uvx`.
+
+```sh
+yyama-mlx <model> [mode] [extra mlx_lm args...]
+yyama-mlx list      # the curated MLX catalog
+yyama-mlx           # help
+```
+
+- `[mode]` — `server` (default; OpenAI-compatible API at <http://localhost:8081>) or `cli` (terminal chat).
+- Models download into the **HuggingFace cache**, and use MLX's own quant format (not GGUF — a separate download from the `llama.cpp` weights).
+- The server port defaults to `8081` (set via `MLX_PORT`) so it won't clash with `yyama`'s `8080`.
+
+| alias | model | quant | size | note |
+|---|---|---|---|---|
+| `fast`      | Qwen3.5-4B               | 4-bit | ~2.5 GB  | tiny, snappy tool-caller |
+| `reasoning` | Qwen3.6-35B-A3B MoE      | 4-bit | ~20.4 GB | frontier reasoner — MLX twin of `reasoning-max` |
+| `xl`        | Qwen3-Next-80B-A3B MoE   | 4-bit | ~44.8 GB | smartest; **tight** on 48 GB (see note) |
+
+You can also pass any literal HuggingFace repo, e.g. `yyama-mlx mlx-community/Qwen3.6-35B-A3B-4bit-DWQ`.
+
+```sh
+yyama-mlx reasoning                 # serve the 35B reasoner + OpenAI API on :8081
+yyama-mlx xl cli                    # 80B MoE, terminal chat
+```
+
+> **48 GB note:** `xl` at 4-bit is 44.8 GB and must fit in GPU-wired memory, leaving little
+> headroom. If it OOMs, raise the limit: `sudo sysctl iogpu.wired_limit_mb=44000` (resets on
+> reboot). The GGUF `reasoning-xl` (35.6 GB) is the roomier — if slower — alternative.
 
 ## API & images
 

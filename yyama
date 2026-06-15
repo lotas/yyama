@@ -129,6 +129,7 @@ list_models() {
   row "*Coder-14B-Instruct-Q8_0*.gguf"      "coder-max      Qwen2.5-Coder-14B    Q8_0        15.7GB  x   native 32K (128K YaRN)   near-lossless coding"
   row "*Qwen3.6-35B-A3B-UD-Q2_K_XL*.gguf"   "reasoning      Qwen3.6-35B-A3B MoE  UD-Q2_K_XL  12.3GB  ~   native 256K (1M YaRN)    frontier reasoning, 16GB-squeezed"
   row "*Qwen3.6-35B-A3B-UD-Q4_K_M*.gguf"    "reasoning-max  Qwen3.6-35B-A3B MoE  UD-Q4_K_M   22.1GB  x   native 256K (1M YaRN)    frontier reasoning, full quality"
+  row "*Qwen3-Next-80B-A3B*UD-Q3_K_XL*.gguf" "reasoning-xl   Qwen3-Next-80B-A3B   UD-Q3_K_XL  35.6GB  x   native 256K              80B MoE, 3B active -- biggest that fits 48GB"
   row "*gemma-4-12b-it-UD-Q4_K_XL*.gguf"    "gemma          gemma-4-12b-it       UD-Q4_K_XL   7.4GB  +   native 256K              balanced multimodal all-rounder"
   row "*gemma-4-12b-it-UD-Q8_K_XL*.gguf"    "gemma-max      gemma-4-12b-it       UD-Q8_K_XL  ~13GB   ~   native 256K              multimodal, near-lossless"
   row "*gemma-4-E4B-it-UD-Q4_K_XL*.gguf"    "vision         gemma-4-E4B-it       UD-Q4_K_XL  ~5.1GB  +   native 128K              tiny multimodal + tool calling (image/audio in)"
@@ -191,6 +192,9 @@ reasoning | qwen36 | qwen)
   CTX=8192 ;;
 reasoning-max)
   HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"
+  CTX=8192 ;;
+reasoning-xl | qwen-next)
+  HF="unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF:UD-Q3_K_XL"
   CTX=8192 ;;
 gemma)
   HF="unsloth/gemma-4-12b-it-GGUF:UD-Q4_K_XL"

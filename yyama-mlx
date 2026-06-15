@@ -1,0 +1,99 @@
+#!/bin/sh
+# Minimal launcher for MLX models via mlx-lm, run through uvx (no install needed).
+# The Apple-native companion to `yyama` (which drives llama.cpp/Metal): for the
+# newest MoE architectures, MLX is markedly faster on Apple Silicon because it
+# targets the unified-memory / Neural-Accelerator path directly.
+#
+# Usage:
+#   yyama-mlx <model> [mode] [extra mlx_lm args...]
+#   yyama-mlx list                 # show the curated catalog
+#   yyama-mlx                       (prints help)
+#
+#   <model>  fast | reasoning | xl   -- or any literal HuggingFace repo (org/name)
+#   [mode]   server (default, OpenAI-compatible API at localhost:8081) | cli (terminal chat)
+#
+# Config (env var or ~/.config/yyama.conf, shared with yyama):
+#   YYAMA_HOST   bind address          (default 0.0.0.0)
+#   MLX_PORT     server port           (default 8081, so it won't clash with yyama's 8080)
+#   MLX_LM       mlx-lm version spec    e.g. mlx-lm==0.27.1  (default: latest)
+#
+# Examples:
+#   yyama-mlx reasoning                 # serve the 35B reasoner + OpenAI API
+#   yyama-mlx xl cli                    # 80B MoE, terminal chat (needs ~45GB free)
+#   yyama-mlx mlx-community/Qwen3.5-4B-MLX-8bit cli   # any repo by name
+
+set -e
+
+# --- Configuration -------------------------------------------------------
+CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
+[ -f "$CONFIG" ] && . "$CONFIG"
+
+: "${YYAMA_HOST:=0.0.0.0}"
+: "${MLX_PORT:=8081}"
+: "${MLX_LM:=mlx-lm}"   # pin with e.g. MLX_LM='mlx-lm==0.27.1' if a model needs it
+
+usage() {
+  sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+list_models() {
+  echo "MLX models (run via 'uvx --from $MLX_LM ...'; downloaded to the HuggingFace cache)"
+  echo "  Speed/size are for an M4 Pro 48GB; the headline win is the 'xl' MoE."
+  echo
+  echo "  fast        mlx-community/Qwen3.5-4B-MLX-4bit             ~2.5GB   tiny, snappy tool-caller"
+  echo "  reasoning   mlx-community/Qwen3.6-35B-A3B-4bit            ~20.4GB  frontier 35B MoE reasoner (MLX twin of 'reasoning-max')"
+  echo "  xl          mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit ~44.8GB 80B MoE, 3B active -- smartest; TIGHT on 48GB (see note)"
+  echo
+  echo "  Or pass any literal HuggingFace repo, e.g. mlx-community/Qwen3.6-35B-A3B-4bit-DWQ"
+  echo
+  echo "  NOTE: 'xl' (44.8GB) leaves little headroom on a 48GB box. If it OOMs, raise the"
+  echo "        GPU wired limit:  sudo sysctl iogpu.wired_limit_mb=44000   (resets on reboot)."
+}
+
+[ $# -eq 0 ] && usage 0
+case "$1" in
+list | -l | --list) list_models; exit 0 ;;
+-h | --help) usage 0 ;;
+esac
+
+MODEL="$1"
+shift
+
+MODE="server"
+case "$1" in
+server | cli) MODE="$1"; shift ;;
+esac
+
+# Resolve alias -> HuggingFace repo. Anything containing '/' is used verbatim.
+case "$MODEL" in
+fast)            HF="mlx-community/Qwen3.5-4B-MLX-4bit" ;;
+reasoning|qwen)  HF="mlx-community/Qwen3.6-35B-A3B-4bit" ;;
+xl|smart|next)   HF="mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit" ;;
+*/*)             HF="$MODEL" ;;   # literal HuggingFace repo
+*)
+  echo "error: unknown model '$MODEL'" >&2
+  echo >&2
+  list_models >&2
+  exit 1
+  ;;
+esac
+
+command -v uvx >/dev/null 2>&1 || {
+  echo "error: 'uvx' not found on PATH. Install uv (e.g. brew install uv)." >&2
+  exit 127
+}
+
+# server -> OpenAI-compatible HTTP API; cli -> interactive terminal chat.
+# Both are mlx-lm entry points; uvx builds an ephemeral env with just mlx-lm.
+if [ "$MODE" = "cli" ]; then
+  set -x
+  exec uvx --from "$MLX_LM" mlx_lm.chat --model "$HF" "$@"
+else
+  set -x
+  exec uvx --from "$MLX_LM" mlx_lm.server \
+    --model "$HF" \
+    --host "$YYAMA_HOST" \
+    --port "$MLX_PORT" \
+    "$@"
+fi
