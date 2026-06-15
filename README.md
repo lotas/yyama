@@ -14,7 +14,7 @@ KV cache across requests — handy for agent loops.
 
 - `llama.cpp` on `PATH` (`llama-server`, `llama-cli`) — e.g. `brew install llama.cpp`
 - For the MLX companion (`yyama-mlx`): [`uv`](https://docs.astral.sh/uv/) on `PATH` — e.g. `brew install uv`
-- Models download from Hugging Face on first run into the shared `YYAMA_CACHE` (default `~/.cache/yyama`).
+- Models download from Hugging Face on first run into the shared `YYAMA_CACHE` (default `~/.cache/yyama`). For faster, un-rate-limited pulls of the big quants, authenticate once with `huggingface-cli login` (or set `HF_TOKEN` in env / `~/.config/yyama.conf`). Downloads resume if interrupted.
 
 ## Usage
 
@@ -110,6 +110,7 @@ By default the UI runs without a sign-in screen (`WEBUI_AUTH=False`) and binds `
 | alias | model | quant | size | note |
 |---|---|---|---|---|
 | `fast`      | Qwen3-4B-Instruct-2507   | 4-bit | ~2.4 GB  | snappy **non-thinking** — answers directly (ideal for the chat UI) |
+| `coder`     | Qwen3-Coder-30B-A3B MoE  | 4-bit | ~17.2 GB | non-thinking coder, 3B active — fast; agentic coding & tool use |
 | `reasoning` | Qwen3.6-35B-A3B MoE      | 4-bit | ~20.4 GB | frontier reasoner — MLX twin of `reasoning-max` |
 | `xl`        | Qwen3-Next-80B-A3B MoE   | 4-bit | ~44.8 GB | smartest; **tight** on 48 GB (see note) |
 

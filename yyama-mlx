@@ -9,7 +9,7 @@
 #   yyama-mlx list                 # show the curated catalog
 #   yyama-mlx                       (prints help)
 #
-#   <model>  fast | reasoning | xl   -- or any literal HuggingFace repo (org/name)
+#   <model>  fast | coder | reasoning | xl   -- or any literal HuggingFace repo (org/name)
 #   [mode]   server (default, OpenAI-compatible API at localhost:8081) | cli (terminal chat)
 #
 # Config (env var or ~/.config/yyama.conf, shared with yyama):
@@ -56,6 +56,10 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 export HF_HUB_CACHE
 HF_CACHE="$HF_HUB_CACHE"
 
+# Optional Hugging Face token for downloads (higher rate limits / faster pulls,
+# gated repos); also read from a `huggingface-cli login` token file if present.
+[ -n "${HF_TOKEN:-}" ] && export HF_TOKEN
+
 usage() {
   sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
@@ -80,6 +84,7 @@ list_models() {
   echo "  Run via 'uvx --from $MLX_LM ...'; sizes/speed are for an M4 Pro 48GB."
   echo
   row fast      "mlx-community/Qwen3-4B-Instruct-2507-4bit"      "~2.4GB"  "snappy non-thinking instruct -- answers directly (good for chat UIs)"
+  row coder     "mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit" "~17.2GB" "30B MoE coder, 3B active -- fast, non-thinking; agentic coding & tools"
   row reasoning "mlx-community/Qwen3.6-35B-A3B-4bit"             "~20.4GB" "frontier 35B MoE reasoner (MLX twin of 'reasoning-max')"
   row xl        "mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit" "~44.8GB" "80B MoE, 3B active -- smartest; TIGHT on 48GB (see note)"
   echo
@@ -106,6 +111,7 @@ esac
 # Resolve alias -> HuggingFace repo. Anything containing '/' is used verbatim.
 case "$MODEL" in
 fast)            HF="mlx-community/Qwen3-4B-Instruct-2507-4bit" ;;
+coder)           HF="mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit" ;;
 reasoning|qwen)  HF="mlx-community/Qwen3.6-35B-A3B-4bit" ;;
 xl|smart|next)   HF="mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit" ;;
 */*)             HF="$MODEL" ;;   # literal HuggingFace repo

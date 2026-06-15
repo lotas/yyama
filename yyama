@@ -51,6 +51,11 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 : "${YYAMA_DRAFT:=}" # optional draft-model repo for speculative decoding
 export LLAMA_CACHE
 
+# Optional Hugging Face token for downloads (higher rate limits / faster pulls,
+# and gated repos). Also read automatically from a `huggingface-cli login` token
+# file if you've logged in -- this just lets you set it via env/config too.
+[ -n "${HF_TOKEN:-}" ] && export HF_TOKEN
+
 # Flags applied to every model: full Metal offload, flash attention,
 # lock weights in RAM, and native (jinja) chat-template parsing.
 COMMON="-ngl 99 --flash-attn on --mlock --jinja"
@@ -74,6 +79,10 @@ edit_config() {
 YYAMA_CACHE="${YYAMA_CACHE:-$HOME/.cache/yyama}"
 # Override just the llama.cpp side independently if you ever need to:
 #LLAMA_CACHE="${LLAMA_CACHE:-$YYAMA_CACHE}"
+
+# Hugging Face token (optional): higher download rate limits / faster downloads
+# and access to gated repos. Or just run `huggingface-cli login` once instead.
+#HF_TOKEN="${HF_TOKEN:-}"
 
 # Server bind address / port (0.0.0.0 = reachable on the LAN):
 #YYAMA_HOST="${YYAMA_HOST:-0.0.0.0}"
