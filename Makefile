@@ -1,6 +1,6 @@
 PREFIX  ?= $(HOME)/.local
 BINDIR  ?= $(PREFIX)/bin
-SCRIPTS := yyama yyama-mlx
+SCRIPTS := yyama
 
 .PHONY: install uninstall list help
 
@@ -30,5 +30,3 @@ uninstall:
 
 list:
 	@./yyama list
-	@echo
-	@./yyama-mlx list

@@ -1,37 +1,43 @@
 # yyama
 
-A tiny POSIX-`sh` wrapper around [`llama.cpp`](https://github.com/ggml-org/llama.cpp)
-for running a curated set of local models on Apple Silicon. One command picks the
-model, quant, and sane flags; a per-machine config file tunes it for the box you're
-on (here: a 16 GB M4 mini for daily use and a 48 GB M4 Pro for the heavy quants).
+A tiny POSIX-`sh` wrapper for running a curated set of local models on Apple
+Silicon, across two backends behind **one command**:
+[`llama.cpp`](https://github.com/ggml-org/llama.cpp) (GGUF, Metal) for the plain
+aliases, and [MLX](https://github.com/ml-explore/mlx) (`mlx-lm` via `uvx`) for
+aliases prefixed `mlx-`. One command picks the model, quant, backend, and sane
+flags; a per-machine config file tunes it for the box you're on (here: a 16 GB M4
+mini for daily use and a 48 GB M4 Pro for the heavy quants).
 
-Every launch gets full Metal offload (`-ngl 99`), flash attention, `--mlock`
-(weights pinned in RAM), and native chat-template parsing (`--jinja`). Server mode
-also enables `--cache-reuse`, so a repeated system-prompt prefix is reused from the
-KV cache across requests — handy for agent loops.
+The `mlx-` prefix is the only routing signal: `yyama coder` runs the llama.cpp
+coder, `yyama mlx-coder` runs the MLX one. Every llama.cpp launch gets full Metal
+offload (`-ngl 99`), flash attention, `--mlock` (weights pinned in RAM), and native
+chat-template parsing (`--jinja`). Server mode also enables `--cache-reuse`, so a
+repeated system-prompt prefix is reused from the KV cache across requests — handy
+for agent loops.
 
 ## Requirements
 
-- `llama.cpp` on `PATH` (`llama-server`, `llama-cli`) — e.g. `brew install llama.cpp`
-- For the MLX companion (`yyama-mlx`): [`uv`](https://docs.astral.sh/uv/) on `PATH` — e.g. `brew install uv`
+- `llama.cpp` on `PATH` (`llama-server`, `llama-cli`) — e.g. `brew install llama.cpp` — for the plain aliases
+- For the MLX models (`mlx-*` aliases): [`uv`](https://docs.astral.sh/uv/) on `PATH` — e.g. `brew install uv`
 - Models download from Hugging Face on first run into the shared `YYAMA_CACHE` (default `~/.cache/yyama`). For faster, un-rate-limited pulls of the big quants, authenticate once with `huggingface-cli login` (or set `HF_TOKEN` in env / `~/.config/yyama.conf`). Downloads resume if interrupted.
 
 ## Usage
 
 ```sh
-yyama <model> [mode] [extra llama args...]
-yyama list      # catalog + which models are cached
+yyama <model> [mode] [extra backend args...]
+yyama list      # catalog (both backends) + which models are cached
 yyama config    # create / show ~/.config/yyama.conf
 yyama           # help
 ```
 
-- `<model>` — an alias from the table below; append `-max` for the 48 GB-class quant.
+- `<model>` — an alias from the tables below. Plain aliases run on llama.cpp (append `-max` for the 48 GB-class quant); `mlx-*` aliases run on MLX.
 - `[mode]` — `server` (default; web UI at <http://localhost:8080>) or `cli` (terminal chat).
-- Anything after that is passed straight through to `llama.cpp`.
+- Anything after that is passed straight through to the selected backend (`llama.cpp` or `mlx_lm`).
 
 ```sh
-yyama coder                                # 16 GB-safe coder + web UI
+yyama coder                                # 16 GB-safe coder + web UI (llama.cpp)
 yyama reasoning-max cli                    # full-quality 35B MoE, terminal chat (48 GB)
+yyama mlx-coder                            # 30B MoE coder via MLX + Open WebUI
 YYAMA_CTX=max YYAMA_KV=q8_0 yyama gemma     # full native context, KV-quantized
 ```
 
@@ -62,7 +68,7 @@ as a lightweight classifier. Every instruct model here supports tool calling via
 `reasoning-xl` (Qwen3-Next-80B-A3B) is the largest model that fits a 48 GB box: an 80B MoE
 with only ~3B active params, so it keeps the same speed class as `reasoning-max` but with
 far more knowledge. Its hybrid architecture is still young in `llama.cpp`, though — on
-Apple Silicon it currently runs much faster under **MLX** (see [`yyama-mlx`](#mlx-backend--yyama-mlx)).
+Apple Silicon it currently runs much faster under **MLX** (see [`mlx-xl`](#mlx-backend)).
 
 Defaults use a conservative 8–16K context so they're safe on 16 GB. Run any model at
 its full trained window with `YYAMA_CTX=max`; on the mini pair it with `YYAMA_KV=q8_0`
@@ -72,7 +78,7 @@ so the larger KV cache still fits.
 > prediction speedup is marginal and can occasionally garble markup in agent UIs — use
 > `gemma` for everyday work and reach for `mtp` only to benchmark.
 
-## MLX backend — `yyama-mlx`
+## MLX backend
 
 `llama.cpp` uses its own **Metal** backend (hand-written compute shaders); it does *not*
 use [MLX](https://github.com/ml-explore/mlx), Apple's array framework built around unified
@@ -80,48 +86,45 @@ memory and the Neural Accelerators. For most models the two are close, but for t
 MoE architectures (e.g. Qwen3-Next) MLX is currently **~2× faster** on Apple Silicon, since
 `llama.cpp`'s support for them is still maturing.
 
-`yyama-mlx` is the MLX-only companion. It needs no install beyond [`uv`](https://docs.astral.sh/uv/)
+The `mlx-*` aliases run on MLX. They need no install beyond [`uv`](https://docs.astral.sh/uv/)
 (`brew install uv`) — each launch runs `mlx-lm` in an ephemeral environment via `uvx`.
 
 ```sh
-yyama-mlx <model> [mode] [extra mlx_lm args...]
-yyama-mlx list      # the curated MLX catalog
-yyama-mlx           # help
+yyama mlx-<model> [mode] [extra mlx_lm args...]
+yyama list      # catalog (includes the MLX section)
 ```
 
 - `[mode]` — `server` (default; OpenAI-compatible API at <http://localhost:8081>) or `cli` (terminal chat).
-- **Web UI:** `mlx_lm.server` is API-only, so `server` mode also launches **[Open WebUI](https://github.com/open-webui/open-webui)** in the background (via `uvx`, no install) at <http://localhost:8080> — the same address as `yyama`'s built-in UI, so it's one bookmark whichever backend you run — pre-pointed at the MLX endpoint. It's stopped automatically when you quit. First run is slow while `uvx` fetches it; logs go to `$TMPDIR/yyama-mlx-webui.log`. Set `MLX_WEBUI=0` for API-only, or `WEBUI_PORT` to move it. Its state (sqlite db, uploads, JWT secret) lives in `WEBUI_DATA_DIR` (default `$YYAMA_CACHE/open-webui`) — passing the secret via env means nothing is written to your launch directory. (The MLX *API* is on `8081`, so no clash there — just don't run `yyama` on `8080` and this UI at the same time.)
-- Models download into the **same shared cache** as `yyama` (`YYAMA_CACHE`, default `~/.cache/yyama`). Both tools use the standard HuggingFace `models--org--name/` layout, so GGUF and MLX repos sit side by side as separate `models--*` dirs in one directory — different repos and formats, so they never collide. `yyama-mlx list` marks already-cached MLX models with `*`.
-- The server port defaults to `8081` (set via `MLX_PORT`) so it won't clash with `yyama`'s `8080`.
+- **Web UI:** `mlx_lm.server` is API-only, so `server` mode also launches **[Open WebUI](https://github.com/open-webui/open-webui)** in the background (via `uvx`, no install) at <http://localhost:8080> — the same address as the llama.cpp built-in UI, so it's one bookmark whichever backend you run — pre-pointed at the MLX endpoint. It's stopped automatically when you quit. First run is slow while `uvx` fetches it; logs go to `$TMPDIR/yyama-mlx-webui.log`. Set `MLX_WEBUI=0` for API-only, or `WEBUI_PORT` to move it. Its state (sqlite db, uploads, JWT secret) lives in `WEBUI_DATA_DIR` (default `$YYAMA_CACHE/open-webui`) — passing the secret via env means nothing is written to your launch directory. (The MLX *API* is on `8081`, so no clash there — just don't run a plain `yyama` model on `8080` and this UI at the same time.)
+- Models download into the **same shared cache** (`YYAMA_CACHE`, default `~/.cache/yyama`). Both backends use the standard HuggingFace `models--org--name/` layout, so GGUF and MLX repos sit side by side as separate `models--*` dirs in one directory — different repos and formats, so they never collide. `yyama list` marks already-cached models (GGUF and MLX) with `*`.
+- The MLX API port defaults to `8081` (set via `MLX_PORT`) so it won't clash with the llama.cpp `8080`.
 
-By default the UI runs without a sign-in screen (`WEBUI_AUTH=False`) and binds `0.0.0.0` like the API, so it's reachable on the LAN — export `WEBUI_AUTH=True` if you want accounts. To point the same UI at **both** backends (GGUF on `:8080` and MLX on `:8081`), run `MLX_WEBUI=0 yyama-mlx …`, start Open WebUI yourself, and add both `…/v1` URLs as connections.
+By default the UI runs without a sign-in screen (`WEBUI_AUTH=False`) and binds `0.0.0.0` like the API, so it's reachable on the LAN — export `WEBUI_AUTH=True` if you want accounts. To point the same UI at **both** backends (GGUF on `:8080` and MLX on `:8081`), run `MLX_WEBUI=0 yyama mlx-… `, start Open WebUI yourself, and add both `…/v1` URLs as connections.
 
 > **Running the UI in Docker?** The UI reaches the API at `MLX_API_URL` (default `http://localhost:8081/v1`). When Open WebUI runs in a container (Docker/OrbStack) but `mlx-lm` runs natively, the container's `localhost` is *not* your Mac — so the UI shows *"Server unavailable / unreachable."* Point it at the host instead:
 > ```sh
-> MLX_API_URL=http://host.docker.internal:8081/v1 yyama-mlx reasoning
+> MLX_API_URL=http://host.docker.internal:8081/v1 yyama mlx-reasoning
 > ```
 
 > **Answers truncated mid-sentence / thinking model shows the drop-down but no answer?**
-> 1. **Token cap (most common).** `mlx_lm.server`'s built-in default is only **512** `max_tokens`, so when a client omits the limit the answer is cut off at 512 (a thinking model can even spend the whole budget thinking and emit nothing — "Thought for Ns" then silence). `yyama-mlx` now passes `--max-tokens` server-side (default **16384**), so this is fixed regardless of what the UI sends. It's an output ceiling, not a preallocation — the KV cache grows lazily, so a high value costs nothing until an answer is actually that long. The default is safe on 16 GB (with `fast`) and 48 GB alike; lower it (`MLX_MAX_TOKENS=8192 yyama-mlx xl`) only on a tight 48 GB box where the 80B weights leave little headroom. Don't rely on Open WebUI's **Max Tokens** field: it isn't always sent, which is why the server default matters.
+> 1. **Token cap (most common).** `mlx_lm.server`'s built-in default is only **512** `max_tokens`, so when a client omits the limit the answer is cut off at 512 (a thinking model can even spend the whole budget thinking and emit nothing — "Thought for Ns" then silence). `yyama` now passes `--max-tokens` server-side (default **16384**) for MLX models, so this is fixed regardless of what the UI sends. It's an output ceiling, not a preallocation — the KV cache grows lazily, so a high value costs nothing until an answer is actually that long. The default is safe on 16 GB (with `mlx-fast`) and 48 GB alike; lower it (`MLX_MAX_TOKENS=8192 yyama mlx-xl`) only on a tight 48 GB box where the 80B weights leave little headroom. Don't rely on Open WebUI's **Max Tokens** field: it isn't always sent, which is why the server default matters.
 > 2. **Greedy decoding (thinking models).** The server defaults to **temperature 0**, and Qwen warns greedy decoding makes thinking models repeat/loop forever. Set in Open WebUI's **Advanced Params** (Admin → Models, or per-chat **Controls**) Qwen's thinking-mode sampling: **Temperature 0.6, Top P 0.95, Top K 20**.
 >
 > If a model thinks *too* much for the task, disable thinking per-request with `chat_template_kwargs:{"enable_thinking":false}` (`mlx_lm.server` honors it) — this is why `fast` uses a dedicated non-thinking model.
 
 | alias | model | quant | size | note |
 |---|---|---|---|---|
-| `fast`      | Qwen3-4B-Instruct-2507   | 4-bit | ~2.4 GB  | snappy **non-thinking** — answers directly (ideal for the chat UI) |
-| `coder`     | Qwen3-Coder-30B-A3B MoE  | 4-bit | ~17.2 GB | non-thinking coder, 3B active — fast; agentic coding & tool use |
-| `reasoning` | Qwen3.6-35B-A3B MoE      | 4-bit | ~20.4 GB | frontier reasoner — MLX twin of `reasoning-max` |
-| `xl`        | Qwen3-Next-80B-A3B MoE   | 4-bit | ~44.8 GB | smartest; **tight** on 48 GB (see note) |
-
-You can also pass any literal HuggingFace repo, e.g. `yyama-mlx mlx-community/Qwen3.6-35B-A3B-4bit-DWQ`.
+| `mlx-fast`      | Qwen3-4B-Instruct-2507   | 4-bit | ~2.4 GB  | snappy **non-thinking** — answers directly (ideal for the chat UI) |
+| `mlx-coder`     | Qwen3-Coder-30B-A3B MoE  | 4-bit | ~17.2 GB | non-thinking coder, 3B active — fast; agentic coding & tool use |
+| `mlx-reasoning` | Qwen3.6-35B-A3B MoE      | 4-bit | ~20.4 GB | frontier reasoner — MLX twin of `reasoning-max` |
+| `mlx-xl`        | Qwen3-Next-80B-A3B MoE   | 4-bit | ~44.8 GB | smartest; **tight** on 48 GB (see note) |
 
 ```sh
-yyama-mlx reasoning                 # serve the 35B reasoner + OpenAI API on :8081
-yyama-mlx xl cli                    # 80B MoE, terminal chat
+yyama mlx-reasoning             # serve the 35B reasoner + OpenAI API on :8081
+yyama mlx-xl cli                # 80B MoE, terminal chat
 ```
 
-> **48 GB note:** `xl` at 4-bit is 44.8 GB and must fit in GPU-wired memory, leaving little
+> **48 GB note:** `mlx-xl` at 4-bit is 44.8 GB and must fit in GPU-wired memory, leaving little
 > headroom. If it OOMs, raise the limit: `sudo sysctl iogpu.wired_limit_mb=44000` (resets on
 > reboot). The GGUF `reasoning-xl` (35.6 GB) is the roomier — if slower — alternative.
 
@@ -159,25 +162,44 @@ Set in `~/.config/yyama.conf` (created by `yyama config`) or as environment vari
 Precedence: **env var > config file > built-in default**. `yyama config` prints the
 active values.
 
+Shared:
+
 | variable | default | meaning |
 |---|---|---|
-| `YYAMA_CACHE` | `~/.cache/yyama` | shared model cache for `yyama` (GGUF) **and** `yyama-mlx` (MLX); both use the HuggingFace `models--org--name/` layout, so one dir holds everything |
+| `YYAMA_CACHE` | `~/.cache/yyama` | shared model cache for both backends (GGUF **and** MLX); both use the HuggingFace `models--org--name/` layout, so one dir holds everything |
 | `YYAMA_HOST`  | `0.0.0.0`           | server bind address (`127.0.0.1` = localhost only) |
-| `YYAMA_PORT`  | `8080`              | server port (set `11434` to mimic Ollama's API port) |
 | `THREADS`     | `8`                 | CPU threads |
+
+llama.cpp (plain aliases):
+
+| variable | default | meaning |
+|---|---|---|
+| `YYAMA_PORT`  | `8080`              | llama.cpp server port / built-in web UI (set `11434` to mimic Ollama's API port) |
 | `YYAMA_CTX`   | per-model default   | `max` = full native window, or an explicit token count |
 | `YYAMA_KV`    | `f16`               | KV-cache type; `q8_0` ~halves KV RAM, ~doubling usable context |
 | `YYAMA_NOMM`  | off (projector on)  | skip the multimodal projector on `gemma`/`mtp` for text-only use (frees RAM) |
 | `YYAMA_DRAFT` | none                | draft-model HF repo for speculative decoding (e.g. a 0.5B for the dense coder) |
 
-Both tools share `YYAMA_CACHE`: `yyama` exports it as `LLAMA_CACHE`, and `yyama-mlx`
-exports it as `HF_HUB_CACHE`. Because every model — GGUF or MLX — is stored as a
+MLX (`mlx-*` aliases):
+
+| variable | default | meaning |
+|---|---|---|
+| `MLX_PORT`       | `8081`              | OpenAI-compatible API port (kept off `8080` so it won't clash) |
+| `WEBUI_PORT`     | `8080`              | Open WebUI port in server mode (same address as the llama.cpp UI) |
+| `MLX_WEBUI`      | `1`                 | `0` = API only, skip launching Open WebUI |
+| `MLX_API_URL`    | `http://localhost:$MLX_PORT/v1` | URL the UI uses to reach the API (use `host.docker.internal` if the UI runs in a container) |
+| `WEBUI_DATA_DIR` | `$YYAMA_CACHE/open-webui` | Open WebUI state dir (db, uploads, secret key) |
+| `MLX_LM`         | `mlx-lm`            | mlx-lm version spec, e.g. `mlx-lm==0.27.1` |
+| `MLX_MAX_TOKENS` | `16384`             | server-side output cap (mlx_lm.server's own default of 512 truncates) |
+
+`YYAMA_CACHE` is shared: `yyama` exports it as `LLAMA_CACHE` for the llama.cpp side and
+as `HF_HUB_CACHE` for the MLX side. Because every model — GGUF or MLX — is stored as a
 `models--org--name/` directory, you can move existing downloads into one place by hand:
 
 ```sh
 mkdir -p ~/.cache/yyama
-mv ~/.cache/llama.cpp/models--*        ~/.cache/yyama/   # GGUFs from yyama
-mv ~/.cache/huggingface/hub/models--*  ~/.cache/yyama/   # MLX repos from yyama-mlx
+mv ~/.cache/llama.cpp/models--*        ~/.cache/yyama/   # GGUFs
+mv ~/.cache/huggingface/hub/models--*  ~/.cache/yyama/   # MLX repos
 ```
 
 ## Tuning notes (M4)
