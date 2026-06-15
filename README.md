@@ -101,7 +101,11 @@ By default the UI runs without a sign-in screen (`WEBUI_AUTH=False`) and binds `
 > MLX_API_URL=http://host.docker.internal:8081/v1 yyama-mlx reasoning
 > ```
 
-> **Thinking model shows the reasoning drop-down but no answer?** A reasoning model can spend its whole token budget *thinking* and never emit a final answer — `mlx_lm.server` defaults to **512** tokens, so the answer gets cut off (you see "Thought for Ns" and nothing else). Raise **Max Tokens** in Open WebUI (chat **Controls** → Advanced Params, or per-model in Admin → Models) to e.g. `4096+`. If a model thinks *too* much for the task, disable thinking per-request with `chat_template_kwargs:{"enable_thinking":false}` (`mlx_lm.server` honors it) — this is why `fast` uses a dedicated non-thinking model.
+> **Thinking model shows the reasoning drop-down but no answer?** Two causes, both fixed in Open WebUI's **Advanced Params** (Admin → Models → the model, or per-chat **Controls**) — `mlx_lm.server` has no server-side defaults for these, so they must be set client-side:
+> 1. **Token cap.** `mlx_lm.server` defaults to **512** `max_tokens`, so the model can spend its whole budget thinking and never emit an answer (you see "Thought for Ns" and nothing). Set **Max Tokens** to `8192` (`16384` for `xl`).
+> 2. **Greedy decoding.** It also defaults to **temperature 0**, and Qwen warns greedy decoding makes thinking models repeat/loop forever. Use Qwen's thinking-mode sampling: **Temperature 0.6, Top P 0.95, Top K 20**.
+>
+> If a model thinks *too* much for the task, disable thinking per-request with `chat_template_kwargs:{"enable_thinking":false}` (`mlx_lm.server` honors it) — this is why `fast` uses a dedicated non-thinking model.
 
 | alias | model | quant | size | note |
 |---|---|---|---|---|
