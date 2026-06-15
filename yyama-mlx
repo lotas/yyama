@@ -32,18 +32,38 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 : "${MLX_PORT:=8081}"
 : "${MLX_LM:=mlx-lm}"   # pin with e.g. MLX_LM='mlx-lm==0.27.1' if a model needs it
 
+# Where mlx-lm (via huggingface_hub) caches downloads. NOTE: this is the standard
+# HuggingFace Hub cache -- a different location and format (MLX .safetensors) from
+# llama.cpp's LLAMA_CACHE/GGUF, so the two tools never share a cached model.
+# Precedence matches huggingface_hub: HF_HUB_CACHE > $HF_HOME/hub > ~/.cache/huggingface/hub.
+HF_CACHE="${HF_HUB_CACHE:-${HF_HOME:-$HOME/.cache/huggingface}/hub}"
+
 usage() {
   sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
+# Print '*' if repo $1 (org/name) has weights in the HF cache, else ' '.
+# The hub stores each repo as models--org--name/; a downloaded model has
+# *.safetensors under it (symlinks into blobs/), which find matches by name.
+mark() {
+  dir="$HF_CACHE/models--$(printf '%s' "$1" | sed 's:/:--:g')"
+  case "$(find "$dir" -name '*.safetensors' -print 2>/dev/null | head -n1)" in
+  ?*) printf '*' ;;
+  *) printf ' ' ;;
+  esac
+}
+
+# One catalog row: $1 alias, $2 repo, $3 size, $4 description ('*' = cached).
+row() { printf "  %s %-11s %-46s %-8s %s\n" "$(mark "$2")" "$1" "$2" "$3" "$4"; }
+
 list_models() {
-  echo "MLX models (run via 'uvx --from $MLX_LM ...'; downloaded to the HuggingFace cache)"
-  echo "  Speed/size are for an M4 Pro 48GB; the headline win is the 'xl' MoE."
+  echo "MLX models  ('*' = cached in $HF_CACHE)"
+  echo "  Run via 'uvx --from $MLX_LM ...'; sizes/speed are for an M4 Pro 48GB."
   echo
-  echo "  fast        mlx-community/Qwen3.5-4B-MLX-4bit             ~2.5GB   tiny, snappy tool-caller"
-  echo "  reasoning   mlx-community/Qwen3.6-35B-A3B-4bit            ~20.4GB  frontier 35B MoE reasoner (MLX twin of 'reasoning-max')"
-  echo "  xl          mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit ~44.8GB 80B MoE, 3B active -- smartest; TIGHT on 48GB (see note)"
+  row fast      "mlx-community/Qwen3.5-4B-MLX-4bit"              "~2.5GB"  "tiny, snappy tool-caller"
+  row reasoning "mlx-community/Qwen3.6-35B-A3B-4bit"             "~20.4GB" "frontier 35B MoE reasoner (MLX twin of 'reasoning-max')"
+  row xl        "mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit" "~44.8GB" "80B MoE, 3B active -- smartest; TIGHT on 48GB (see note)"
   echo
   echo "  Or pass any literal HuggingFace repo, e.g. mlx-community/Qwen3.6-35B-A3B-4bit-DWQ"
   echo

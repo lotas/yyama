@@ -89,7 +89,7 @@ yyama-mlx           # help
 ```
 
 - `[mode]` — `server` (default; OpenAI-compatible API at <http://localhost:8081>) or `cli` (terminal chat).
-- Models download into the **HuggingFace cache**, and use MLX's own quant format (not GGUF — a separate download from the `llama.cpp` weights).
+- Models download into the **HuggingFace cache** (`~/.cache/huggingface/hub`, or `$HF_HUB_CACHE`/`$HF_HOME`) and use MLX's own quant format — a *separate* location and format from `yyama`'s GGUFs in `LLAMA_CACHE`, so the two tools never share a cached model. `yyama-mlx list` marks already-cached models with `*` by checking that cache.
 - The server port defaults to `8081` (set via `MLX_PORT`) so it won't clash with `yyama`'s `8080`.
 
 | alias | model | quant | size | note |
