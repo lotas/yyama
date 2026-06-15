@@ -101,9 +101,9 @@ By default the UI runs without a sign-in screen (`WEBUI_AUTH=False`) and binds `
 > MLX_API_URL=http://host.docker.internal:8081/v1 yyama-mlx reasoning
 > ```
 
-> **Thinking model shows the reasoning drop-down but no answer?** Two causes, both fixed in Open WebUI's **Advanced Params** (Admin → Models → the model, or per-chat **Controls**) — `mlx_lm.server` has no server-side defaults for these, so they must be set client-side:
-> 1. **Token cap.** `mlx_lm.server` defaults to **512** `max_tokens`, so the model can spend its whole budget thinking and never emit an answer (you see "Thought for Ns" and nothing). Set **Max Tokens** to `8192` (`16384` for `xl`).
-> 2. **Greedy decoding.** It also defaults to **temperature 0**, and Qwen warns greedy decoding makes thinking models repeat/loop forever. Use Qwen's thinking-mode sampling: **Temperature 0.6, Top P 0.95, Top K 20**.
+> **Answers truncated mid-sentence / thinking model shows the drop-down but no answer?**
+> 1. **Token cap (most common).** `mlx_lm.server`'s built-in default is only **512** `max_tokens`, so when a client omits the limit the answer is cut off at 512 (a thinking model can even spend the whole budget thinking and emit nothing — "Thought for Ns" then silence). `yyama-mlx` now passes `--max-tokens` server-side (default **16384**), so this is fixed regardless of what the UI sends. It's an output ceiling, not a preallocation — the KV cache grows lazily, so a high value costs nothing until an answer is actually that long. The default is safe on 16 GB (with `fast`) and 48 GB alike; lower it (`MLX_MAX_TOKENS=8192 yyama-mlx xl`) only on a tight 48 GB box where the 80B weights leave little headroom. Don't rely on Open WebUI's **Max Tokens** field: it isn't always sent, which is why the server default matters.
+> 2. **Greedy decoding (thinking models).** The server defaults to **temperature 0**, and Qwen warns greedy decoding makes thinking models repeat/loop forever. Set in Open WebUI's **Advanced Params** (Admin → Models, or per-chat **Controls**) Qwen's thinking-mode sampling: **Temperature 0.6, Top P 0.95, Top K 20**.
 >
 > If a model thinks *too* much for the task, disable thinking per-request with `chat_template_kwargs:{"enable_thinking":false}` (`mlx_lm.server` honors it) — this is why `fast` uses a dedicated non-thinking model.
 

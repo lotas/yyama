@@ -20,6 +20,7 @@
 #   MLX_WEBUI    set 0 to skip the UI   (default 1 = launch Open WebUI alongside the API)
 #   MLX_API_URL  URL the UI uses for the API  (default http://localhost:<MLX_PORT>/v1; in Docker: host.docker.internal)
 #   WEBUI_DATA_DIR  Open WebUI state dir   (default $YYAMA_CACHE/open-webui; holds its db, uploads, secret key)
+#   MLX_MAX_TOKENS  default output cap (tokens)  (default 16384; mlx_lm.server's own default is only 512, which truncates mid-answer)
 #   MLX_LM       mlx-lm version spec    e.g. mlx-lm==0.27.1  (default: latest)
 #
 # Examples:
@@ -46,6 +47,14 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 # the container, not the host -- set MLX_API_URL=http://host.docker.internal:8081/v1.
 : "${MLX_API_URL:=http://localhost:$MLX_PORT/v1}"
 : "${MLX_LM:=mlx-lm}"   # pin with e.g. MLX_LM='mlx-lm==0.27.1' if a model needs it
+# Default output token cap. mlx_lm.server's built-in default is only 512, so when
+# a client (e.g. Open WebUI) omits max_tokens the server truncates the answer
+# mid-sentence at 512. Setting --max-tokens server-side fixes this regardless of
+# what the UI sends. This is an output ceiling, not a preallocation -- the KV
+# cache grows lazily, so a higher value costs nothing until an answer is that
+# long. 16384 is safe on 16GB (with 'fast') and 48GB alike; lower it for 'xl'
+# on a tight 48GB box (MLX_MAX_TOKENS=8192) where weights leave little headroom.
+: "${MLX_MAX_TOKENS:=16384}"
 
 # Single shared model cache for both yyama (GGUF) and yyama-mlx (MLX). Both tools
 # store the same HuggingFace models--org--name/ layout, so one directory holds the
@@ -182,12 +191,13 @@ if [ "$MLX_WEBUI" != "0" ]; then
   trap 'kill "$WEBUI_PID" 2>/dev/null; wait "$WEBUI_PID" 2>/dev/null' EXIT INT TERM
 
   set -x
-  uvx --from "$MLX_LM" mlx_lm.server --model "$HF" --host "$YYAMA_HOST" --port "$MLX_PORT" "$@"
+  uvx --from "$MLX_LM" mlx_lm.server --model "$HF" --host "$YYAMA_HOST" --port "$MLX_PORT" --max-tokens "$MLX_MAX_TOKENS" "$@"
 else
   set -x
   exec uvx --from "$MLX_LM" mlx_lm.server \
     --model "$HF" \
     --host "$YYAMA_HOST" \
     --port "$MLX_PORT" \
+    --max-tokens "$MLX_MAX_TOKENS" \
     "$@"
 fi
