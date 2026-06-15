@@ -9,7 +9,7 @@
 #   <model>  nano | fast | coder | reasoning | gemma | vision | mtp   (append -max for the 48GB-class quant)
 #   [mode]   server (default, web UI at localhost:8080) | cli (terminal chat)
 #
-# Config (per machine): set LLAMA_CACHE, YYAMA_HOST, YYAMA_PORT, THREADS,
+# Config (per machine): set YYAMA_CACHE, YYAMA_HOST, YYAMA_PORT, THREADS,
 #   YYAMA_CTX, YYAMA_KV in ~/.config/yyama.conf (override path with $YYAMA_CONFIG).
 #   Precedence: environment variable > config file > built-in default.
 #
@@ -37,7 +37,11 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 [ -f "$CONFIG" ] && . "$CONFIG"
 
 # Built-in fallbacks (used only if neither environment nor config set them).
-: "${LLAMA_CACHE:=$HOME/.cache/llama.cpp}"
+# YYAMA_CACHE is the single shared model cache for both yyama (GGUF) and yyama-mlx
+# (MLX): both store HuggingFace-style models--org--name/ dirs, so one directory
+# holds everything. LLAMA_CACHE derives from it unless explicitly set.
+: "${YYAMA_CACHE:=$HOME/.cache/yyama}"
+: "${LLAMA_CACHE:=$YYAMA_CACHE}"
 : "${YYAMA_HOST:=0.0.0.0}"
 : "${YYAMA_PORT:=8080}"
 : "${THREADS:=8}"
@@ -64,8 +68,12 @@ edit_config() {
 # yyama configuration -- sourced by the launcher.
 # Each value is a default; an exported environment variable overrides it.
 
-# Where models are downloaded / cached:
-LLAMA_CACHE="${LLAMA_CACHE:-$HOME/.cache/llama.cpp}"
+# Shared model cache for both yyama (GGUF) and yyama-mlx (MLX) -- both use the
+# HuggingFace models--org--name/ layout, so everything lives in one directory.
+# (It holds many GB of weights; repoint to e.g. ~/.cache/yyama if you prefer.)
+YYAMA_CACHE="${YYAMA_CACHE:-$HOME/.cache/yyama}"
+# Override just the llama.cpp side independently if you ever need to:
+#LLAMA_CACHE="${LLAMA_CACHE:-$YYAMA_CACHE}"
 
 # Server bind address / port (0.0.0.0 = reachable on the LAN):
 #YYAMA_HOST="${YYAMA_HOST:-0.0.0.0}"
@@ -96,7 +104,8 @@ EOF
   fi
   echo
   echo "active settings:"
-  echo "  LLAMA_CACHE = $LLAMA_CACHE"
+  echo "  YYAMA_CACHE = $YYAMA_CACHE"
+  echo "  LLAMA_CACHE = $LLAMA_CACHE  (GGUF side; derived from YYAMA_CACHE)"
   echo "  YYAMA_HOST  = $YYAMA_HOST"
   echo "  YYAMA_PORT  = $YYAMA_PORT"
   echo "  THREADS     = $THREADS"

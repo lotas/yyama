@@ -13,7 +13,8 @@ KV cache across requests — handy for agent loops.
 ## Requirements
 
 - `llama.cpp` on `PATH` (`llama-server`, `llama-cli`) — e.g. `brew install llama.cpp`
-- Models download from Hugging Face on first run into `LLAMA_CACHE`.
+- For the MLX companion (`yyama-mlx`): [`uv`](https://docs.astral.sh/uv/) on `PATH` — e.g. `brew install uv`
+- Models download from Hugging Face on first run into the shared `YYAMA_CACHE` (default `~/.cache/yyama`).
 
 ## Usage
 
@@ -89,7 +90,7 @@ yyama-mlx           # help
 ```
 
 - `[mode]` — `server` (default; OpenAI-compatible API at <http://localhost:8081>) or `cli` (terminal chat).
-- Models download into the **HuggingFace cache** (`~/.cache/huggingface/hub`, or `$HF_HUB_CACHE`/`$HF_HOME`) and use MLX's own quant format — a *separate* location and format from `yyama`'s GGUFs in `LLAMA_CACHE`, so the two tools never share a cached model. `yyama-mlx list` marks already-cached models with `*` by checking that cache.
+- Models download into the **same shared cache** as `yyama` (`YYAMA_CACHE`, default `~/.cache/yyama`). Both tools use the standard HuggingFace `models--org--name/` layout, so GGUF and MLX repos sit side by side as separate `models--*` dirs in one directory — different repos and formats, so they never collide. `yyama-mlx list` marks already-cached MLX models with `*`.
 - The server port defaults to `8081` (set via `MLX_PORT`) so it won't clash with `yyama`'s `8080`.
 
 | alias | model | quant | size | note |
@@ -145,7 +146,7 @@ active values.
 
 | variable | default | meaning |
 |---|---|---|
-| `LLAMA_CACHE` | `~/.cache/llama.cpp` | where models are downloaded / cached |
+| `YYAMA_CACHE` | `~/.cache/yyama` | shared model cache for `yyama` (GGUF) **and** `yyama-mlx` (MLX); both use the HuggingFace `models--org--name/` layout, so one dir holds everything |
 | `YYAMA_HOST`  | `0.0.0.0`           | server bind address (`127.0.0.1` = localhost only) |
 | `YYAMA_PORT`  | `8080`              | server port (set `11434` to mimic Ollama's API port) |
 | `THREADS`     | `8`                 | CPU threads |
@@ -153,6 +154,16 @@ active values.
 | `YYAMA_KV`    | `f16`               | KV-cache type; `q8_0` ~halves KV RAM, ~doubling usable context |
 | `YYAMA_NOMM`  | off (projector on)  | skip the multimodal projector on `gemma`/`mtp` for text-only use (frees RAM) |
 | `YYAMA_DRAFT` | none                | draft-model HF repo for speculative decoding (e.g. a 0.5B for the dense coder) |
+
+Both tools share `YYAMA_CACHE`: `yyama` exports it as `LLAMA_CACHE`, and `yyama-mlx`
+exports it as `HF_HUB_CACHE`. Because every model — GGUF or MLX — is stored as a
+`models--org--name/` directory, you can move existing downloads into one place by hand:
+
+```sh
+mkdir -p ~/.cache/yyama
+mv ~/.cache/llama.cpp/models--*        ~/.cache/yyama/   # GGUFs from yyama
+mv ~/.cache/huggingface/hub/models--*  ~/.cache/yyama/   # MLX repos from yyama-mlx
+```
 
 ## Tuning notes (M4)
 

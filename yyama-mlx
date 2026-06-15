@@ -13,6 +13,7 @@
 #   [mode]   server (default, OpenAI-compatible API at localhost:8081) | cli (terminal chat)
 #
 # Config (env var or ~/.config/yyama.conf, shared with yyama):
+#   YYAMA_CACHE  shared model cache    (default ~/.cache/yyama; same dir as yyama)
 #   YYAMA_HOST   bind address          (default 0.0.0.0)
 #   MLX_PORT     server port           (default 8081, so it won't clash with yyama's 8080)
 #   MLX_LM       mlx-lm version spec    e.g. mlx-lm==0.27.1  (default: latest)
@@ -32,14 +33,17 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 : "${MLX_PORT:=8081}"
 : "${MLX_LM:=mlx-lm}"   # pin with e.g. MLX_LM='mlx-lm==0.27.1' if a model needs it
 
-# Where mlx-lm (via huggingface_hub) caches downloads. NOTE: this is the standard
-# HuggingFace Hub cache -- a different location and format (MLX .safetensors) from
-# llama.cpp's LLAMA_CACHE/GGUF, so the two tools never share a cached model.
-# Precedence matches huggingface_hub: HF_HUB_CACHE > $HF_HOME/hub > ~/.cache/huggingface/hub.
-HF_CACHE="${HF_HUB_CACHE:-${HF_HOME:-$HOME/.cache/huggingface}/hub}"
+# Single shared model cache for both yyama (GGUF) and yyama-mlx (MLX). Both tools
+# store the same HuggingFace models--org--name/ layout, so one directory holds the
+# lot (GGUF and MLX repos sit side by side as separate models--* dirs). Point
+# huggingface_hub (used by mlx-lm) straight at it via HF_HUB_CACHE.
+: "${YYAMA_CACHE:=$HOME/.cache/yyama}"
+: "${HF_HUB_CACHE:=$YYAMA_CACHE}"
+export HF_HUB_CACHE
+HF_CACHE="$HF_HUB_CACHE"
 
 usage() {
-  sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
