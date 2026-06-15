@@ -16,6 +16,8 @@
 #   YYAMA_CACHE  shared model cache    (default ~/.cache/yyama; same dir as yyama)
 #   YYAMA_HOST   bind address          (default 0.0.0.0)
 #   MLX_PORT     server port           (default 8081, so it won't clash with yyama's 8080)
+#   WEBUI_PORT   Open WebUI port        (default 8080, same as yyama's UI; server mode launches it in the background)
+#   MLX_WEBUI    set 0 to skip the UI   (default 1 = launch Open WebUI alongside the API)
 #   MLX_LM       mlx-lm version spec    e.g. mlx-lm==0.27.1  (default: latest)
 #
 # Examples:
@@ -31,6 +33,11 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 
 : "${YYAMA_HOST:=0.0.0.0}"
 : "${MLX_PORT:=8081}"
+# Open WebUI port -- defaults to 8080 to match yyama's llama-server UI, so the UI
+# lives at one familiar address whichever backend you run. The MLX API is on 8081,
+# so there's no clash here; just don't run yyama (also 8080) and the UI at once.
+: "${WEBUI_PORT:=8080}"
+: "${MLX_WEBUI:=1}"      # 1 = launch Open WebUI alongside the API; 0 = API only
 : "${MLX_LM:=mlx-lm}"   # pin with e.g. MLX_LM='mlx-lm==0.27.1' if a model needs it
 
 # Single shared model cache for both yyama (GGUF) and yyama-mlx (MLX). Both tools
@@ -43,7 +50,7 @@ export HF_HUB_CACHE
 HF_CACHE="$HF_HUB_CACHE"
 
 usage() {
-  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -108,11 +115,42 @@ command -v uvx >/dev/null 2>&1 || {
   exit 127
 }
 
-# server -> OpenAI-compatible HTTP API; cli -> interactive terminal chat.
-# Both are mlx-lm entry points; uvx builds an ephemeral env with just mlx-lm.
+# cli -> interactive terminal chat (no API, no UI). uvx builds an ephemeral
+# env with just mlx-lm; exec hands the terminal straight to the chat loop.
 if [ "$MODE" = "cli" ]; then
   set -x
   exec uvx --from "$MLX_LM" mlx_lm.chat --model "$HF" "$@"
+fi
+
+# server -> OpenAI-compatible HTTP API. mlx_lm.server has no web UI of its own,
+# so (unless MLX_WEBUI=0) bring up Open WebUI in the background, pre-pointed at
+# this endpoint, to give the API a full chat UI. WEBUI_AUTH=False skips the
+# sign-up screen and ENABLE_PERSISTENT_CONFIG=False makes the env win every run
+# (so the connection always tracks the current MLX_PORT) -- override either via
+# env if you want accounts / UI-managed settings. Both default 0.0.0.0, matching
+# the API, so the UI is reachable on the LAN too.
+#
+# NOTE: we deliberately do NOT exec the API server here -- the EXIT trap that
+# stops Open WebUI only fires while this shell stays alive, so the server runs
+# in the foreground and the trap cleans up the UI when it exits (incl. Ctrl-C).
+if [ "$MLX_WEBUI" != "0" ]; then
+  WEBUI_LOG="${TMPDIR:-/tmp}/yyama-mlx-webui.log"
+  echo "yyama-mlx: launching Open WebUI -> http://localhost:$WEBUI_PORT"
+  echo "           pointed at the MLX API http://localhost:$MLX_PORT/v1"
+  echo "           (first run is slow while uvx fetches it; logs: $WEBUI_LOG)"
+  OPENAI_API_BASE_URL="http://localhost:$MLX_PORT/v1" \
+  OPENAI_API_KEY="local" \
+  WEBUI_AUTH="${WEBUI_AUTH:-False}" \
+  ENABLE_PERSISTENT_CONFIG="${ENABLE_PERSISTENT_CONFIG:-False}" \
+    uvx --python 3.11 open-webui serve --host "$YYAMA_HOST" --port "$WEBUI_PORT" \
+    >"$WEBUI_LOG" 2>&1 &
+  WEBUI_PID=$!
+  # Stop Open WebUI and reap it when the API server exits (incl. Ctrl-C), so it
+  # doesn't linger in the background or leave a zombie.
+  trap 'kill "$WEBUI_PID" 2>/dev/null; wait "$WEBUI_PID" 2>/dev/null' EXIT INT TERM
+
+  set -x
+  uvx --from "$MLX_LM" mlx_lm.server --model "$HF" --host "$YYAMA_HOST" --port "$MLX_PORT" "$@"
 else
   set -x
   exec uvx --from "$MLX_LM" mlx_lm.server \

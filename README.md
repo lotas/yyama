@@ -90,8 +90,11 @@ yyama-mlx           # help
 ```
 
 - `[mode]` — `server` (default; OpenAI-compatible API at <http://localhost:8081>) or `cli` (terminal chat).
+- **Web UI:** `mlx_lm.server` is API-only, so `server` mode also launches **[Open WebUI](https://github.com/open-webui/open-webui)** in the background (via `uvx`, no install) at <http://localhost:8080> — the same address as `yyama`'s built-in UI, so it's one bookmark whichever backend you run — pre-pointed at the MLX endpoint. It's stopped automatically when you quit. First run is slow while `uvx` fetches it; logs go to `$TMPDIR/yyama-mlx-webui.log`. Set `MLX_WEBUI=0` for API-only, or `WEBUI_PORT` to move it. (The MLX *API* is on `8081`, so no clash there — just don't run `yyama` on `8080` and this UI at the same time.)
 - Models download into the **same shared cache** as `yyama` (`YYAMA_CACHE`, default `~/.cache/yyama`). Both tools use the standard HuggingFace `models--org--name/` layout, so GGUF and MLX repos sit side by side as separate `models--*` dirs in one directory — different repos and formats, so they never collide. `yyama-mlx list` marks already-cached MLX models with `*`.
 - The server port defaults to `8081` (set via `MLX_PORT`) so it won't clash with `yyama`'s `8080`.
+
+By default the UI runs without a sign-in screen (`WEBUI_AUTH=False`) and binds `0.0.0.0` like the API, so it's reachable on the LAN — export `WEBUI_AUTH=True` if you want accounts. To point the same UI at **both** backends (GGUF on `:8080` and MLX on `:8081`), run `MLX_WEBUI=0 yyama-mlx …`, start Open WebUI yourself, and add both `…/v1` URLs as connections.
 
 | alias | model | quant | size | note |
 |---|---|---|---|---|
