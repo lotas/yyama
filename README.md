@@ -90,15 +90,22 @@ yyama-mlx           # help
 ```
 
 - `[mode]` — `server` (default; OpenAI-compatible API at <http://localhost:8081>) or `cli` (terminal chat).
-- **Web UI:** `mlx_lm.server` is API-only, so `server` mode also launches **[Open WebUI](https://github.com/open-webui/open-webui)** in the background (via `uvx`, no install) at <http://localhost:8080> — the same address as `yyama`'s built-in UI, so it's one bookmark whichever backend you run — pre-pointed at the MLX endpoint. It's stopped automatically when you quit. First run is slow while `uvx` fetches it; logs go to `$TMPDIR/yyama-mlx-webui.log`. Set `MLX_WEBUI=0` for API-only, or `WEBUI_PORT` to move it. (The MLX *API* is on `8081`, so no clash there — just don't run `yyama` on `8080` and this UI at the same time.)
+- **Web UI:** `mlx_lm.server` is API-only, so `server` mode also launches **[Open WebUI](https://github.com/open-webui/open-webui)** in the background (via `uvx`, no install) at <http://localhost:8080> — the same address as `yyama`'s built-in UI, so it's one bookmark whichever backend you run — pre-pointed at the MLX endpoint. It's stopped automatically when you quit. First run is slow while `uvx` fetches it; logs go to `$TMPDIR/yyama-mlx-webui.log`. Set `MLX_WEBUI=0` for API-only, or `WEBUI_PORT` to move it. Its state (sqlite db, uploads, JWT secret) lives in `WEBUI_DATA_DIR` (default `$YYAMA_CACHE/open-webui`) — passing the secret via env means nothing is written to your launch directory. (The MLX *API* is on `8081`, so no clash there — just don't run `yyama` on `8080` and this UI at the same time.)
 - Models download into the **same shared cache** as `yyama` (`YYAMA_CACHE`, default `~/.cache/yyama`). Both tools use the standard HuggingFace `models--org--name/` layout, so GGUF and MLX repos sit side by side as separate `models--*` dirs in one directory — different repos and formats, so they never collide. `yyama-mlx list` marks already-cached MLX models with `*`.
 - The server port defaults to `8081` (set via `MLX_PORT`) so it won't clash with `yyama`'s `8080`.
 
 By default the UI runs without a sign-in screen (`WEBUI_AUTH=False`) and binds `0.0.0.0` like the API, so it's reachable on the LAN — export `WEBUI_AUTH=True` if you want accounts. To point the same UI at **both** backends (GGUF on `:8080` and MLX on `:8081`), run `MLX_WEBUI=0 yyama-mlx …`, start Open WebUI yourself, and add both `…/v1` URLs as connections.
 
+> **Running the UI in Docker?** The UI reaches the API at `MLX_API_URL` (default `http://localhost:8081/v1`). When Open WebUI runs in a container (Docker/OrbStack) but `mlx-lm` runs natively, the container's `localhost` is *not* your Mac — so the UI shows *"Server unavailable / unreachable."* Point it at the host instead:
+> ```sh
+> MLX_API_URL=http://host.docker.internal:8081/v1 yyama-mlx reasoning
+> ```
+
+> **Thinking model shows the reasoning drop-down but no answer?** A reasoning model can spend its whole token budget *thinking* and never emit a final answer — `mlx_lm.server` defaults to **512** tokens, so the answer gets cut off (you see "Thought for Ns" and nothing else). Raise **Max Tokens** in Open WebUI (chat **Controls** → Advanced Params, or per-model in Admin → Models) to e.g. `4096+`. If a model thinks *too* much for the task, disable thinking per-request with `chat_template_kwargs:{"enable_thinking":false}` (`mlx_lm.server` honors it) — this is why `fast` uses a dedicated non-thinking model.
+
 | alias | model | quant | size | note |
 |---|---|---|---|---|
-| `fast`      | Qwen3.5-4B               | 4-bit | ~2.5 GB  | tiny, snappy tool-caller |
+| `fast`      | Qwen3-4B-Instruct-2507   | 4-bit | ~2.4 GB  | snappy **non-thinking** — answers directly (ideal for the chat UI) |
 | `reasoning` | Qwen3.6-35B-A3B MoE      | 4-bit | ~20.4 GB | frontier reasoner — MLX twin of `reasoning-max` |
 | `xl`        | Qwen3-Next-80B-A3B MoE   | 4-bit | ~44.8 GB | smartest; **tight** on 48 GB (see note) |
 

@@ -18,6 +18,8 @@
 #   MLX_PORT     server port           (default 8081, so it won't clash with yyama's 8080)
 #   WEBUI_PORT   Open WebUI port        (default 8080, same as yyama's UI; server mode launches it in the background)
 #   MLX_WEBUI    set 0 to skip the UI   (default 1 = launch Open WebUI alongside the API)
+#   MLX_API_URL  URL the UI uses for the API  (default http://localhost:<MLX_PORT>/v1; in Docker: host.docker.internal)
+#   WEBUI_DATA_DIR  Open WebUI state dir   (default $YYAMA_CACHE/open-webui; holds its db, uploads, secret key)
 #   MLX_LM       mlx-lm version spec    e.g. mlx-lm==0.27.1  (default: latest)
 #
 # Examples:
@@ -38,6 +40,11 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 # so there's no clash here; just don't run yyama (also 8080) and the UI at once.
 : "${WEBUI_PORT:=8080}"
 : "${MLX_WEBUI:=1}"      # 1 = launch Open WebUI alongside the API; 0 = API only
+# The URL Open WebUI uses to reach the MLX API. Defaults to localhost, which is
+# right when the UI runs on the same machine as the API. If the UI runs in a
+# container (Docker/OrbStack) while mlx-lm runs natively, 'localhost' points at
+# the container, not the host -- set MLX_API_URL=http://host.docker.internal:8081/v1.
+: "${MLX_API_URL:=http://localhost:$MLX_PORT/v1}"
 : "${MLX_LM:=mlx-lm}"   # pin with e.g. MLX_LM='mlx-lm==0.27.1' if a model needs it
 
 # Single shared model cache for both yyama (GGUF) and yyama-mlx (MLX). Both tools
@@ -50,7 +57,7 @@ export HF_HUB_CACHE
 HF_CACHE="$HF_HUB_CACHE"
 
 usage() {
-  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -72,7 +79,7 @@ list_models() {
   echo "MLX models  ('*' = cached in $HF_CACHE)"
   echo "  Run via 'uvx --from $MLX_LM ...'; sizes/speed are for an M4 Pro 48GB."
   echo
-  row fast      "mlx-community/Qwen3.5-4B-MLX-4bit"              "~2.5GB"  "tiny, snappy tool-caller"
+  row fast      "mlx-community/Qwen3-4B-Instruct-2507-4bit"      "~2.4GB"  "snappy non-thinking instruct -- answers directly (good for chat UIs)"
   row reasoning "mlx-community/Qwen3.6-35B-A3B-4bit"             "~20.4GB" "frontier 35B MoE reasoner (MLX twin of 'reasoning-max')"
   row xl        "mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit" "~44.8GB" "80B MoE, 3B active -- smartest; TIGHT on 48GB (see note)"
   echo
@@ -98,7 +105,7 @@ esac
 
 # Resolve alias -> HuggingFace repo. Anything containing '/' is used verbatim.
 case "$MODEL" in
-fast)            HF="mlx-community/Qwen3.5-4B-MLX-4bit" ;;
+fast)            HF="mlx-community/Qwen3-4B-Instruct-2507-4bit" ;;
 reasoning|qwen)  HF="mlx-community/Qwen3.6-35B-A3B-4bit" ;;
 xl|smart|next)   HF="mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit" ;;
 */*)             HF="$MODEL" ;;   # literal HuggingFace repo
@@ -124,24 +131,43 @@ fi
 
 # server -> OpenAI-compatible HTTP API. mlx_lm.server has no web UI of its own,
 # so (unless MLX_WEBUI=0) bring up Open WebUI in the background, pre-pointed at
-# this endpoint, to give the API a full chat UI. WEBUI_AUTH=False skips the
-# sign-up screen and ENABLE_PERSISTENT_CONFIG=False makes the env win every run
-# (so the connection always tracks the current MLX_PORT) -- override either via
-# env if you want accounts / UI-managed settings. Both default 0.0.0.0, matching
-# the API, so the UI is reachable on the LAN too.
+# this endpoint, to give the API a full chat UI. ENABLE_OLLAMA_API=False drops
+# Open WebUI's default Ollama connection (localhost:11434) -- with nothing there
+# it reports "server unavailable" and clutters the model list. WEBUI_AUTH=False
+# skips the sign-up screen and ENABLE_PERSISTENT_CONFIG=False makes the env win
+# every run (so the connection always tracks the current MLX_API_URL) -- override
+# any of these via env. Both default 0.0.0.0, matching the API, so reachable on LAN.
 #
 # NOTE: we deliberately do NOT exec the API server here -- the EXIT trap that
 # stops Open WebUI only fires while this shell stays alive, so the server runs
 # in the foreground and the trap cleans up the UI when it exits (incl. Ctrl-C).
 if [ "$MLX_WEBUI" != "0" ]; then
   WEBUI_LOG="${TMPDIR:-/tmp}/yyama-mlx-webui.log"
+  # Keep Open WebUI's state (sqlite db, uploads, secret key) in one dir instead
+  # of scattering it in the launch directory. DATA_DIR relocates the db/uploads.
+  WEBUI_DATA_DIR="${WEBUI_DATA_DIR:-$YYAMA_CACHE/open-webui}"
+  mkdir -p "$WEBUI_DATA_DIR"
+  # Without WEBUI_SECRET_KEY in the env, Open WebUI drops a .webui_secret_key file
+  # in the CWD. Persist a generated key under WEBUI_DATA_DIR and pass it via env so
+  # nothing is written where you launched from (and sessions survive restarts).
+  if [ -z "$WEBUI_SECRET_KEY" ]; then
+    KEY_FILE="$WEBUI_DATA_DIR/.webui_secret_key"
+    if [ ! -f "$KEY_FILE" ]; then
+      LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 48 >"$KEY_FILE"
+      chmod 600 "$KEY_FILE" 2>/dev/null
+    fi
+    WEBUI_SECRET_KEY=$(cat "$KEY_FILE")
+  fi
   echo "yyama-mlx: launching Open WebUI -> http://localhost:$WEBUI_PORT"
-  echo "           pointed at the MLX API http://localhost:$MLX_PORT/v1"
+  echo "           pointed at the MLX API $MLX_API_URL"
   echo "           (first run is slow while uvx fetches it; logs: $WEBUI_LOG)"
-  OPENAI_API_BASE_URL="http://localhost:$MLX_PORT/v1" \
+  OPENAI_API_BASE_URL="$MLX_API_URL" \
   OPENAI_API_KEY="local" \
+  ENABLE_OLLAMA_API="${ENABLE_OLLAMA_API:-False}" \
   WEBUI_AUTH="${WEBUI_AUTH:-False}" \
   ENABLE_PERSISTENT_CONFIG="${ENABLE_PERSISTENT_CONFIG:-False}" \
+  DATA_DIR="$WEBUI_DATA_DIR" \
+  WEBUI_SECRET_KEY="$WEBUI_SECRET_KEY" \
     uvx --python 3.11 open-webui serve --host "$YYAMA_HOST" --port "$WEBUI_PORT" \
     >"$WEBUI_LOG" 2>&1 &
   WEBUI_PID=$!
