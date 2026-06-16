@@ -12,8 +12,9 @@
 #   yyama config             (create / show the config file)
 #   yyama                    (prints help)
 #
-#   <model>  llama.cpp:  nano | fast | coder | reasoning | gemma | vision | mtp
-#                        (append -max for the 48GB-class quant; reasoning-xl = 80B)
+#   <model>  llama.cpp:  nano | fast | coder | coder-pro | reasoning | gemma | vision | mtp
+#                        (append -max for the 48GB-class quant; reasoning-xl = 80B;
+#                         coder-pro = Qwen3.6-27B dense; gemma-pro = QAT MoE)
 #            MLX:        mlx-fast | mlx-coder | mlx-reasoning | mlx-xl
 #   [mode]   server (default; Open WebUI :8080, OpenAI API :8081) | cli (terminal chat)
 #            (YYAMA_WEBUI=0 -> llama's own built-in UI, or MLX API-only)
@@ -56,7 +57,8 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 : "${YYAMA_PARAMS:=}" # Open WebUI sampling defaults (JSON); blank = auto per model family
 # llama.cpp knobs ---------------------------------------------------------
 : "${YYAMA_CTX:=}"   # blank = per-model default; 'max' = full native window
-: "${YYAMA_KV:=}"    # blank = f16 KV cache; e.g. q8_0 to fit larger contexts
+: "${YYAMA_KV:=}"    # V-cache quant: blank = f16; e.g. q8_0 to fit larger contexts (K stays f16)
+: "${YYAMA_KV_K:=}"  # K-cache quant: blank = f16; quantizing K can break tool-call JSON / loop
 : "${YYAMA_NOMM:=}"  # set to skip the multimodal projector (text-only use)
 : "${YYAMA_DRAFT:=}" # optional draft-model repo for speculative decoding
 # MLX knobs ---------------------------------------------------------------
@@ -161,9 +163,12 @@ YYAMA_CACHE="${YYAMA_CACHE:-$HOME/.cache/yyama}"
 # window (loaded from the GGUF); or an explicit token count like 65536.
 #YYAMA_CTX="${YYAMA_CTX:-}"
 
-# KV-cache type: blank = f16; 'q8_0' ~halves KV RAM so larger contexts fit
-# (relies on flash attention, which yyama always enables).
+# KV-cache quant (relies on flash attention, which yyama always enables).
+# YYAMA_KV sets the VALUE cache only (e.g. q8_0); the KEY cache stays f16 because
+# quantizing K is what breaks tool-call JSON / causes loops in practice. Set
+# YYAMA_KV_K too only if you need the extra context headroom and accept the risk.
 #YYAMA_KV="${YYAMA_KV:-}"
+#YYAMA_KV_K="${YYAMA_KV_K:-}"
 
 # Skip the multimodal projector on the omni models (gemma/mtp). Set to any
 # value for text-only / coding use to free that RAM:
@@ -198,7 +203,8 @@ EOF
   echo "  YYAMA_PARAMS   = ${YYAMA_PARAMS:-(auto per model family)}"
   echo "  -- llama.cpp --"
   echo "  YYAMA_CTX      = ${YYAMA_CTX:-(per-model default)}"
-  echo "  YYAMA_KV       = ${YYAMA_KV:-(f16)}"
+  echo "  YYAMA_KV       = ${YYAMA_KV:-(f16)}  (value cache; K stays f16)"
+  echo "  YYAMA_KV_K     = ${YYAMA_KV_K:-(f16)}  (key cache; quantize with care)"
   echo "  YYAMA_NOMM     = ${YYAMA_NOMM:-(load projector)}"
   echo "  YYAMA_DRAFT    = ${YYAMA_DRAFT:-(none)}"
   echo "  -- MLX --"
@@ -240,13 +246,16 @@ list_models() {
   row_gguf "*Qwen3.5-4B-UD-Q5_K_XL*.gguf" "nano           Qwen3.5-4B           UD-Q5_K_XL   3.25GB +   native 256K (1M YaRN)    tiny tool-caller, thinking + tool calling"
   row_gguf "*Qwen3.5-4B-Q8_0*.gguf" "nano-max       Qwen3.5-4B           Q8_0         4.48GB +   native 256K (1M YaRN)    tiny tool-caller, near-lossless"
   row_gguf "*Qwen3-8B-UD-Q5_K_XL*.gguf" "fast           Qwen3-8B             UD-Q5_K_XL   5.9GB  +   native 32K (128K YaRN)   snappy general model, thinking + tool calling"
-  row_gguf "*Coder-14B-Instruct-Q5_K_M*.gguf" "coder          Qwen2.5-Coder-14B    Q5_K_M      10.5GB  +   native 32K (128K YaRN)   fast coding & logic driver"
-  row_gguf "*Coder-14B-Instruct-Q8_0*.gguf" "coder-max      Qwen2.5-Coder-14B    Q8_0        15.7GB  x   native 32K (128K YaRN)   near-lossless coding"
+  row_gguf "*Coder-14B-Instruct-Q5_K_M*.gguf" "coder          Qwen2.5-Coder-14B    Q5_K_M      10.5GB  +   native 32K (128K YaRN)   lean 16GB-safe coder, fast"
+  row_gguf "*Coder-14B-Instruct-Q8_0*.gguf" "coder-max      Qwen2.5-Coder-14B    Q8_0        15.7GB  x   native 32K (128K YaRN)   near-lossless 14B coder"
+  row_gguf "*Qwen3.6-27B-UD-Q4_K_XL*.gguf" "coder-pro      Qwen3.6-27B dense    UD-Q4_K_XL  ~16.5GB x   native 256K (1M YaRN)    community-favorite dense coder (thinking)"
+  row_gguf "*Qwen3.6-27B-Q6_K*.gguf" "coder-pro-max  Qwen3.6-27B dense    Q6_K        ~22GB   x   native 256K (1M YaRN)    dense coder at quality quant (>=Q6)"
   row_gguf "*Qwen3.6-35B-A3B-UD-Q2_K_XL*.gguf" "reasoning      Qwen3.6-35B-A3B MoE  UD-Q2_K_XL  12.3GB  ~   native 256K (1M YaRN)    frontier reasoning, 16GB-squeezed"
   row_gguf "*Qwen3.6-35B-A3B-UD-Q4_K_M*.gguf" "reasoning-max  Qwen3.6-35B-A3B MoE  UD-Q4_K_M   22.1GB  x   native 256K (1M YaRN)    frontier reasoning, full quality"
   row_gguf "*Qwen3-Next-80B-A3B*UD-Q3_K_XL*.gguf" "reasoning-xl   Qwen3-Next-80B-A3B   UD-Q3_K_XL  35.6GB  x   native 256K              80B MoE, 3B active -- biggest that fits 48GB"
   row_gguf "*gemma-4-12b-it-UD-Q4_K_XL*.gguf" "gemma          gemma-4-12b-it       UD-Q4_K_XL   7.4GB  +   native 256K              balanced multimodal all-rounder"
   row_gguf "*gemma-4-12b-it-UD-Q8_K_XL*.gguf" "gemma-max      gemma-4-12b-it       UD-Q8_K_XL  ~13GB   ~   native 256K              multimodal, near-lossless"
+  row_gguf "*gemma-4-26B-A4B-it-qat*UD-Q4_K_XL*.gguf" "gemma-pro      gemma-4-26B-A4B QAT  UD-Q4_K_XL  ~17GB   x   native 256K              QAT MoE -- docs/summarize/translate/review"
   row_gguf "*gemma-4-E4B-it-UD-Q4_K_XL*.gguf" "vision         gemma-4-E4B-it       UD-Q4_K_XL  ~5.1GB  +   native 128K              tiny multimodal + tool calling (image/audio in)"
   row_gguf "*gemma-4-12b-it-UD-Q4_K_XL*.gguf" "mtp            gemma-4-12b + MTP    UD-Q4_K_XL  ~7.9GB  +   native 256K              MTP speculative-decoding speed test"
   row_gguf "*gemma-4-12b-it-UD-Q8_K_XL*.gguf" "mtp-max        gemma-4-12b + MTP    UD-Q8_K_XL  ~13.5GB ~   native 256K              MTP speed, near-lossless target"
@@ -278,13 +287,14 @@ sampling_params() {
   }
   case "$MODEL" in
   # Qwen3 thinking models: temp 0.6 / top_p 0.95 (never greedy -- it loops).
-  nano | nano-max | fast | small | reasoning | qwen36 | qwen | reasoning-max | mlx-reasoning)
+  # coder-pro is Qwen3.6-27B dense with thinking, so it gets the thinking preset.
+  nano | nano-max | fast | small | reasoning | qwen36 | qwen | reasoning-max | coder-pro | coder-pro-max | mlx-reasoning)
     printf '{"temperature":0.6,"top_p":0.95}' ;;
   # Qwen instruct / non-thinking (incl. coder): temp 0.7 / top_p 0.8.
   coder | coder-max | reasoning-xl | qwen-next | mlx-fast | mlx-coder | mlx-xl)
     printf '{"temperature":0.7,"top_p":0.8}' ;;
   # Gemma family: temp 1.0 / top_p 0.95 (not the Qwen values).
-  gemma | gemma-max | vision | mtp | mtp-max)
+  gemma | gemma-max | gemma-pro | vision | mtp | mtp-max)
     printf '{"temperature":1.0,"top_p":0.95}' ;;
   *)
     printf '{}' ;; # unknown -> no baseline; let Open WebUI/the backend decide
@@ -362,6 +372,13 @@ run_llama() {
   # drafter ("Gemma4Assistant requires ctx_other to be set").
   MTP="--spec-type draft-mtp --spec-draft-n-max 4 -fit off"
 
+  # Qwen3.6 thinking models are trained to optionally keep their reasoning trace
+  # across turns. Preserving it lets --cache-reuse actually hit on agent loops: by
+  # default the reasoning is stripped each turn, so the whole previous turn has to
+  # be re-processed every time. Kept space-free so unquoted $EXTRA word-splits into
+  # exactly two argv tokens (flag + JSON). Only for models that support the kwarg.
+  THINK='--chat-template-kwargs {"preserve_thinking":true}'
+
   # Per-model HF repo + ctx + any extra flags on top of COMMON.
   case "$MODEL" in
   nano)
@@ -384,13 +401,30 @@ run_llama() {
     HF="Qwen/Qwen2.5-Coder-14B-Instruct-GGUF:Q8_0"
     CTX=16384
     ;;
+  coder-pro)
+    # Qwen3.6-27B DENSE: the community's preferred local coder. Dense beats the
+    # same-era 35B-A3B MoE on coding (a MoE's quality tracks ~sqrt(total*active)
+    # params, so 35B-A3B ~= a ~19B dense), at the cost of speed. 48GB-class.
+    HF="unsloth/Qwen3.6-27B-GGUF:UD-Q4_K_XL"
+    CTX=8192
+    EXTRA="$THINK"
+    ;;
+  coder-pro-max)
+    # Q6_K: don't run a coder below ~Q6 if you can help it -- the loops and botched
+    # edit calls a low quant causes cost more wall-clock than the slower decode.
+    HF="unsloth/Qwen3.6-27B-GGUF:Q6_K"
+    CTX=8192
+    EXTRA="$THINK"
+    ;;
   reasoning | qwen36 | qwen)
     HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL"
     CTX=8192
+    EXTRA="$THINK"
     ;;
   reasoning-max)
     HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"
     CTX=8192
+    EXTRA="$THINK"
     ;;
   reasoning-xl | qwen-next)
     HF="unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF:UD-Q3_K_XL"
@@ -402,6 +436,13 @@ run_llama() {
     ;;
   gemma-max)
     HF="unsloth/gemma-4-12b-it-GGUF:UD-Q8_K_XL"
+    CTX=8192
+    ;;
+  gemma-pro)
+    # Gemma-4-26B-A4B (4B active) MoE, QAT build: quantization-aware training keeps
+    # near-bf16 quality at 4-bit, and the MoE runs far faster than a dense 26B. A
+    # thread-favorite for non-coding work (docs, summaries, translation, review).
+    HF="unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL"
     CTX=8192
     ;;
   vision)
@@ -435,10 +476,15 @@ run_llama() {
   *) CTX="$YYAMA_CTX" ;; # explicit token count
   esac
 
-  # Optional KV-cache quantization (YYAMA_KV, e.g. q8_0) so large contexts fit in
-  # RAM. Halving the KV cache roughly doubles the context a given machine can hold;
-  # relies on flash attention, which COMMON already enables.
-  [ -n "$YYAMA_KV" ] && COMMON="$COMMON --cache-type-k $YYAMA_KV --cache-type-v $YYAMA_KV"
+  # Optional KV-cache quantization so large contexts fit in RAM (relies on flash
+  # attention, which COMMON already enables). Asymmetric on purpose: the KEY cache
+  # stays f16 even when YYAMA_KV is set, because quantizing K is what breaks
+  # tool-call JSON and triggers generation loops in practice -- quantizing only V
+  # keeps agentic tool use reliable and still reclaims a good chunk of KV RAM.
+  # YYAMA_KV_K opts the key cache in too (more headroom, higher risk).
+  if [ -n "$YYAMA_KV" ] || [ -n "$YYAMA_KV_K" ]; then
+    COMMON="$COMMON --cache-type-k ${YYAMA_KV_K:-f16} --cache-type-v ${YYAMA_KV:-f16}"
+  fi
 
   # Text-only use of the multimodal models (gemma/mtp are omni GGUFs): skip the
   # vision/audio projector to free its RAM -- handy on 16GB for coding agents.
@@ -461,11 +507,14 @@ run_llama() {
   # Server modes need llama-server. It binds YYAMA_HOST (0.0.0.0 by default) so
   # the other Mac on the LAN can reach it; --cache-reuse reuses KV across requests
   # whose prompt prefix matches (big win for agent loops with a long system prompt).
+  # --no-context-shift errors when the window fills instead of silently sliding it
+  # out from under the model: with agents you want a hard stop (compact / start a
+  # fresh turn) over a silent quality cliff that's hard to notice mid-task.
   command -v llama-server >/dev/null 2>&1 || {
     echo "error: 'llama-server' not found on PATH. Install llama.cpp (e.g. brew install llama.cpp)." >&2
     exit 127
   }
-  SERVER_FLAGS="--host $YYAMA_HOST --cache-reuse 256"
+  SERVER_FLAGS="--host $YYAMA_HOST --cache-reuse 256 --no-context-shift"
 
   if [ "$YYAMA_WEBUI" != "0" ]; then
     # Open WebUI front-end: serve llama-server headless (--no-webui) on the API

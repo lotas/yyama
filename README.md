@@ -11,9 +11,11 @@ mini for daily use and a 48 GB M4 Pro for the heavy quants).
 The `mlx-` prefix is the only routing signal: `yyama coder` runs the llama.cpp
 coder, `yyama mlx-coder` runs the MLX one. Every llama.cpp launch gets full Metal
 offload (`-ngl 99`), flash attention, `--mlock` (weights pinned in RAM), and native
-chat-template parsing (`--jinja`). Server mode also enables `--cache-reuse`, so a
-repeated system-prompt prefix is reused from the KV cache across requests — handy
-for agent loops.
+chat-template parsing (`--jinja`). Server mode also enables `--cache-reuse` (a repeated
+system-prompt prefix is reused from the KV cache across requests), `--no-context-shift`
+(a hard stop when the window fills, instead of a silent quality cliff), and
+`preserve_thinking` on the Qwen3.6 thinking models (so the cache actually hits across
+agent turns) — all tuned for agent loops. See [Coding agents](#coding-agents).
 
 ## Requirements
 
@@ -52,11 +54,14 @@ Fit on 16 GB: `+` fits · `~` tight · `x` needs 48 GB.
 | `fast`          | Qwen3-8B              | UD-Q5_K_XL | 5.9 GB  | `+` | 32K (128K YaRN) |
 | `coder`         | Qwen2.5-Coder-14B    | Q5_K_M     | 10.5 GB | `+` | 32K (128K YaRN) |
 | `coder-max`     | Qwen2.5-Coder-14B    | Q8_0       | 15.7 GB | `x` | 32K (128K YaRN) |
+| `coder-pro`     | Qwen3.6-27B **dense**| UD-Q4_K_XL | ~16.5 GB| `x` | 256K (1M YaRN) |
+| `coder-pro-max` | Qwen3.6-27B **dense**| Q6_K       | ~22 GB  | `x` | 256K (1M YaRN) |
 | `reasoning`     | Qwen3.6-35B-A3B MoE  | UD-Q2_K_XL | 12.3 GB | `~` | 256K (1M YaRN) |
 | `reasoning-max` | Qwen3.6-35B-A3B MoE  | UD-Q4_K_M  | 22.1 GB | `x` | 256K (1M YaRN) |
 | `reasoning-xl`  | Qwen3-Next-80B-A3B   | UD-Q3_K_XL | 35.6 GB | `x` | 256K |
 | `gemma`         | gemma-4-12b-it       | UD-Q4_K_XL | 7.4 GB  | `+` | 256K |
 | `gemma-max`     | gemma-4-12b-it       | UD-Q8_K_XL | ~13 GB  | `~` | 256K |
+| `gemma-pro`     | gemma-4-26B-A4B QAT  | UD-Q4_K_XL | ~17 GB  | `x` | 256K |
 | `vision`        | gemma-4-E4B-it       | UD-Q4_K_XL | ~5.1 GB | `+` | 128K |
 | `mtp`           | gemma-4-12b-it + MTP | UD-Q4_K_XL | ~7.9 GB | `+` | 256K |
 | `mtp-max`       | gemma-4-12b-it + MTP | UD-Q8_K_XL | ~13.5 GB| `~` | 256K |
@@ -69,6 +74,21 @@ as a lightweight classifier. Every instruct model here supports tool calling via
 with only ~3B active params, so it keeps the same speed class as `reasoning-max` but with
 far more knowledge. Its hybrid architecture is still young in `llama.cpp`, though — on
 Apple Silicon it currently runs much faster under **MLX** (see [`mlx-xl`](#mlx-backend)).
+
+**`coder` vs `coder-pro` — dense beats MoE for code.** The `coder` aliases (Qwen2.5-Coder-14B)
+stay because they're lean and 16 GB-safe. But the model the local-coding community reaches
+for now is **Qwen3.6-27B dense** (`coder-pro`). A MoE's quality tracks roughly the geometric
+mean of its total and active params — so the `reasoning` 35B-A3B MoE behaves like a ~19B dense
+(`sqrt(35·10) ≈ 19`) and is fast, while a true 27B dense is slower but noticeably stronger on
+real coding tasks. Pick `coder-pro` (or `reasoning`/`mlx-coder` for MoE speed) over the older
+14B when quality matters. `gemma-pro` (gemma-4-26B-A4B, **QAT** build) is the non-coding
+workhorse — quantization-aware training keeps near-`bf16` quality at 4-bit, and the 4B-active
+MoE is fast for docs, summaries, translation, and code review.
+
+> **Quant floor for coding.** Don't run a coder below ~`Q6` if you can fit it. Low quants
+> (`Q4` and under) loop more and botch edit/tool calls; the re-rolls cost more wall-clock than
+> the slightly slower decode of a higher quant. `coder-pro-max` (`Q6_K`) exists for this — what
+> you optimize is task-completion time, not tokens/sec.
 
 Defaults use a conservative 8–16K context so they're safe on 16 GB. Run any model at
 its full trained window with `YYAMA_CTX=max`; on the mini pair it with `YYAMA_KV=q8_0`
@@ -113,9 +133,9 @@ anything you tweak per-model or per-chat in the UI still wins.
 
 | family | aliases | defaults |
 |---|---|---|
-| Qwen3 thinking | `nano`, `nano-max`, `fast`, `reasoning`, `reasoning-max`, `mlx-reasoning` | `temperature 0.6, top_p 0.95` |
+| Qwen3 thinking | `nano`, `nano-max`, `fast`, `reasoning`, `reasoning-max`, `coder-pro`, `coder-pro-max`, `mlx-reasoning` | `temperature 0.6, top_p 0.95` |
 | Qwen instruct | `coder`, `coder-max`, `reasoning-xl`, `mlx-fast`, `mlx-coder`, `mlx-xl` | `temperature 0.7, top_p 0.8` |
-| Gemma | `gemma`, `gemma-max`, `vision`, `mtp`, `mtp-max` | `temperature 1.0, top_p 0.95` |
+| Gemma | `gemma`, `gemma-max`, `gemma-pro`, `vision`, `mtp`, `mtp-max` | `temperature 1.0, top_p 0.95` |
 
 Only `temperature`/`top_p` are baked in — they're honored by both backends and the Open
 WebUI param layer. For `top_k`/`min_p`/`repetition_penalty` (Qwen suggests `top_k 20`,
@@ -205,6 +225,49 @@ client.chat.completions.create(model="local", messages=[{"role": "user", "conten
 Set `YYAMA_NOMM=1` only when you want **text-only** use and would rather reclaim the
 projector's RAM (e.g. a coding agent on the 16 GB mini). Leave it unset to keep vision on.
 
+## Coding agents
+
+The Open WebUI front-end is the *chat* path; for *coding* the point of `yyama` is the plain
+OpenAI-compatible endpoint on `:8081`. Point any harness at it — most experience with local
+coding models lives here, not in the chat box. Run a coder headless and aim a tool at it:
+
+```sh
+YYAMA_WEBUI=0 yyama coder-pro          # serve Qwen3.6-27B on :8080, OpenAI API, no Open WebUI
+# or keep the UI and use the API on :8081 alongside it:
+yyama coder-pro                        # Open WebUI on :8080, OpenAI API on :8081
+```
+
+Wire it into a harness by base URL + a throwaway key (`local`) + model name (`local`):
+
+- **[pi](https://pi.dev)** — the most-recommended harness for local models; small system
+  prompt, append-only context (good for cache reuse), MCP + web-search extensions.
+- **[OpenCode](https://github.com/sst/opencode)** / **[Crush](https://github.com/charmbracelet/crush)** — Crush ships a smaller system prompt and built-in LSP.
+- **Claude Code / aider / Continue** — anything that takes an OpenAI base URL works; set it to
+  `http://localhost:8081/v1` (or `http://<mac-lan-ip>:8081/v1` from another machine).
+
+Two things matter far more than tokens/sec for getting usable agent runs:
+
+- **Keep the context append-only.** `--cache-reuse` (and the speedup it buys) only pays off if
+  the harness doesn't rewrite the prompt prefix each turn. Harnesses that mutate the system
+  prompt every turn defeat the KV cache and reprocess everything; prefer ones that append.
+  This is also why `yyama` enables `preserve_thinking` on the Qwen3.6 thinking models — without
+  it the reasoning trace is dropped each turn and the whole previous turn has to be re-run.
+- **Give it web search.** A web-search/-fetch tool (e.g. an Exa or Perplexity MCP) is the single
+  biggest quality multiplier for a local model — it closes the knowledge gap that the smaller
+  weights leave open.
+
+Set expectations: a ~30 B local model is "a junior you must steer," not a senior. It shines on
+well-scoped, well-specified tasks (name the files to touch, state the architecture, decompose
+the work) and flounders on open-ended ones. A common pattern is to **plan with a frontier model
+and implement locally** (or implement locally and review with a frontier model). And keep the
+working context modest: quality and speed degrade well before the max window — compacting or
+starting a fresh turn around 75 % of the window beats riding it to the limit.
+
+> **Loops at long context?** If a model spirals into repetition deep into a session, try
+> llama.cpp's `top-n-sigma` sampler — pass it straight through: `yyama coder-pro server --top-n-sigma 1`.
+> Long-context coherence is largely a sampling problem, and `top-n-sigma` holds up where
+> `top_p`/`top_k` degrade.
+
 ## Settings
 
 Set in `~/.config/yyama.conf` (created by `yyama config`) or as environment variables.
@@ -235,9 +298,16 @@ llama.cpp (plain aliases):
 | variable | default | meaning |
 |---|---|---|
 | `YYAMA_CTX`   | per-model default   | `max` = full native window, or an explicit token count |
-| `YYAMA_KV`    | `f16`               | KV-cache type; `q8_0` ~halves KV RAM, ~doubling usable context |
+| `YYAMA_KV`    | `f16`               | **value**-cache quant; `q8_0` reclaims KV RAM. The **key** cache stays `f16` (see below) |
+| `YYAMA_KV_K`  | `f16`               | **key**-cache quant; opt in only if you need the headroom — quantizing K breaks tool calls (see below) |
 | `YYAMA_NOMM`  | off (projector on)  | skip the multimodal projector on `gemma`/`mtp` for text-only use (frees RAM) |
 | `YYAMA_DRAFT` | none                | draft-model HF repo for speculative decoding (e.g. a 0.5B for the dense coder) |
+
+> **Why K and V are split.** Setting `YYAMA_KV=q8_0` quantizes only the **value** cache and
+> leaves the **key** cache at `f16`. Quantizing the key cache is what corrupts tool-call JSON
+> and sends models into loops in practice, so it's off by default; `f16` K + `q8_0` V keeps
+> agentic tool use reliable while still clawing back a good chunk of KV RAM. Set `YYAMA_KV_K`
+> too only when you need the absolute maximum context and can tolerate the quality hit.
 
 MLX (`mlx-*` aliases):
 
@@ -261,5 +331,13 @@ mv ~/.cache/huggingface/hub/models--*  ~/.cache/yyama/   # MLX repos
 - **`--flash-attn`** keeps KV-cache growth in check as conversations get longer.
 - **`--mlock`** pins weights in RAM so macOS doesn't page the model out under memory
   pressure — essential on the 16 GB box.
+- **`--no-context-shift`** (server mode) makes a full window an error instead of a silent
+  slide — with agents you want to notice and compact, not degrade quietly mid-task.
+- **`--cache-reuse` + `preserve_thinking`** make repeat-prefix requests cheap *and* keep the
+  cache warm across Qwen3.6 thinking turns — the combination is what makes agent loops fast.
+- **KV cache:** quantize the **value** cache (`YYAMA_KV=q8_0`) but leave the **key** cache at
+  `f16`; quantizing K is what breaks tool-call JSON and triggers loops.
+- **Quant for coding:** prefer `≥ Q6` (`coder-pro-max`). Lower quants loop and botch edits, and
+  the re-rolls cost more wall-clock than the slower decode of a higher quant.
 - On 16 GB, if a large context bumps the default Metal GPU cap, raise the wired limit:
   `sudo sysctl iogpu.wired_limit_mb=13000`.
