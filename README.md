@@ -134,16 +134,18 @@ anything you tweak per-model or per-chat in the UI still wins.
 
 | family | aliases | defaults |
 |---|---|---|
-| Qwen3 thinking | `nano`, `nano-max`, `fast`, `coder`, `coder-max`, `reasoning`, `reasoning-max`, `mlx-reasoning`, `mlx-reasoning-max` | `temperature 0.6, top_p 0.95` |
-| Qwen instruct | `reasoning-xl`, `mlx-fast`, `mlx-coder`, `mlx-xl` | `temperature 0.7, top_p 0.8` |
-| Gemma | `gemma`, `gemma-max`, `gemma-pro`, `vision`, `mtp`, `mtp-max` | `temperature 1.0, top_p 0.95` |
+| Qwen3 thinking | `nano`, `nano-max`, `fast`, `coder`, `coder-max`, `reasoning`, `reasoning-max`, `mlx-reasoning`, `mlx-reasoning-max` | `temp 0.6, top_p 0.95, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
+| Qwen instruct | `reasoning-xl`, `mlx-fast`, `mlx-coder`, `mlx-xl` | `temp 0.7, top_p 0.8, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
+| Gemma | `gemma`, `gemma-max`, `gemma-pro`, `vision`, `mtp`, `mtp-max` | `temp 1.0, top_p 0.95, top_k 64, repetition_penalty 1.1, repetition_context_size 256` |
 
-Only `temperature`/`top_p` are baked in — they're honored by both backends and the Open
-WebUI param layer. For `top_k`/`min_p`/`repetition_penalty` (Qwen suggests `top_k 20`,
-`min_p 0`; never greedy) use the per-model **Advanced Params** in the UI — `mlx_lm.server`
-may ignore them, while `llama-server` honors them. Override the whole preset with
-`YYAMA_PARAMS` (raw JSON), e.g. `YYAMA_PARAMS='{"temperature":0.3}' yyama coder`, or
-`YYAMA_PARAMS='{}'` to send no defaults.
+The preset now carries the **anti-loop pair** (`repetition_penalty` + `repetition_context_size`)
+as well as `top_k`. The `repetition_context_size 256` matters: `mlx_lm.server`'s default
+lookback is only **20 tokens** — too short to even see a multi-line repetition — so a bare
+penalty does nothing. These ride to the backend through Open WebUI's `DEFAULT_MODEL_PARAMS`;
+whether a given key actually reaches the model depends on Open WebUI forwarding it (the
+MLX server also gets a sampling floor server-side — see [MLX backend](#mlx-backend)). Override
+the whole preset with `YYAMA_PARAMS` (raw JSON), e.g. `YYAMA_PARAMS='{"temperature":0.3}' yyama coder`,
+or `YYAMA_PARAMS='{}'` to send none. For a stubborn loop, raise `repetition_penalty` toward `1.3`.
 
 > **LAN access (no reverse proxy needed).** Binding `0.0.0.0` (the `YYAMA_HOST` default) means the UI answers on **both** `localhost` *and* your Mac's LAN IP at once — so on launch `yyama` prints both URLs:
 > ```
@@ -176,7 +178,8 @@ with `*`.
 
 > **Answers truncated mid-sentence / thinking model shows the drop-down but no answer?**
 > 1. **Token cap (most common).** `mlx_lm.server`'s built-in default is only **512** `max_tokens`, so when a client omits the limit the answer is cut off at 512 (a thinking model can even spend the whole budget thinking and emit nothing — "Thought for Ns" then silence). `yyama` now passes `--max-tokens` server-side (default **16384**) for MLX models, so this is fixed regardless of what the UI sends. It's an output ceiling, not a preallocation — the KV cache grows lazily, so a high value costs nothing until an answer is actually that long. The default is safe on 16 GB (with `mlx-fast`) and 48 GB alike; lower it (`MLX_MAX_TOKENS=8192 yyama mlx-xl`) only on a tight 48 GB box where the 80B weights leave little headroom. Don't rely on Open WebUI's **Max Tokens** field: it isn't always sent, which is why the server default matters.
-> 2. **Greedy decoding (thinking models).** The server defaults to **temperature 0**, and Qwen warns greedy decoding makes thinking models repeat/loop forever. Set in Open WebUI's **Advanced Params** (Admin → Models, or per-chat **Controls**) Qwen's thinking-mode sampling: **Temperature 0.6, Top P 0.95, Top K 20**.
+> 2. **Greedy decoding → endless loops.** `mlx_lm.server` defaults to **temperature 0** (and all penalties off) whenever the client under-specifies sampling — the classic cause of a model spiraling into repeated lines (e.g. emitting `new Platform(...)` forever). `yyama` now passes a **server-side sampling floor** (`--temp/--top-p/--top-k/--min-p`, per model family) to `mlx_lm.server`, so it's never silently greedy regardless of the client (Open WebUI, a coding harness, or raw `curl`). Override it with `MLX_SAMPLING` (raw flags), or `MLX_SAMPLING=' '` to disable.
+> 3. **Repetition penalty (the real loop-killer).** Temperature/top-p/top-k alone can't break a degenerate loop — once a pattern dominates, only a penalty on already-emitted tokens helps. `mlx_lm.server` reads `repetition_penalty` **per request only** (no CLI flag), and — critically — its `repetition_context_size` default is just **20 tokens**, far too small to catch a multi-line loop. `yyama` puts `repetition_penalty 1.1` + `repetition_context_size 256` in Open WebUI's sampling defaults so the chat path delivers them; **coding harnesses / raw API callers should send the same in each request.** Empirically (Qwen3-Coder-30B, a "make a platformer" prompt) this cut the longest repeated run from 32 lines to 4 and let the model finish cleanly; bump to `1.3` for a stubborn loop.
 >
 > If a model thinks *too* much for the task, disable thinking per-request with `chat_template_kwargs:{"enable_thinking":false}` (`mlx_lm.server` honors it) — this is why `fast` uses a dedicated non-thinking model.
 
@@ -257,6 +260,11 @@ Two things matter far more than tokens/sec for getting usable agent runs:
 - **Give it web search.** A web-search/-fetch tool (e.g. an Exa or Perplexity MCP) is the single
   biggest quality multiplier for a local model — it closes the knowledge gap that the smaller
   weights leave open.
+- **Send a repetition penalty in each request.** The MLX server can't take one as a launch flag,
+  so a harness hitting the API directly should include `repetition_penalty: 1.1` and
+  `repetition_context_size: 256` in every request — otherwise long generations (big HTML files,
+  level data) can spiral into endless repeated lines. `yyama`'s server-side floor stops the
+  *greedy* case, but the penalty is what kills a degenerate loop, and it only arrives per-request.
 
 Set expectations: a ~30 B local model is "a junior you must steer," not a senior. It shines on
 well-scoped, well-specified tasks (name the files to touch, state the architecture, decompose
@@ -317,6 +325,7 @@ MLX (`mlx-*` aliases):
 |---|---|---|
 | `MLX_LM`         | `mlx-lm`            | mlx-lm version spec, e.g. `mlx-lm==0.27.1` |
 | `MLX_MAX_TOKENS` | `16384`             | server-side output cap (mlx_lm.server's own default of 512 truncates) |
+| `MLX_SAMPLING`   | auto per family     | server-side sampling floor flags for `mlx_lm.server` (avoids greedy loops); blank = auto, or e.g. `--temp 0.7 --top-p 0.8 --top-k 20 --min-p 0`, or `' '` to disable |
 
 `YYAMA_CACHE` is shared: `yyama` exports it as `LLAMA_CACHE` for the llama.cpp side and
 as `HF_HUB_CACHE` for the MLX side. Because every model — GGUF or MLX — is stored as a

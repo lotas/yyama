@@ -65,6 +65,7 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 # MLX knobs ---------------------------------------------------------------
 : "${MLX_LM:=mlx-lm}"        # pin with e.g. MLX_LM='mlx-lm==0.27.1' if a model needs it
 : "${MLX_MAX_TOKENS:=16384}" # output cap; mlx_lm.server default (512) truncates
+: "${MLX_SAMPLING:=}"        # server-side sampling flags; blank = auto per family (avoids greedy loops)
 export LLAMA_CACHE HF_HUB_CACHE
 
 # Optional Hugging Face token for downloads (higher rate limits / faster pulls,
@@ -184,6 +185,11 @@ YYAMA_CACHE="${YYAMA_CACHE:-$HOME/.cache/yyama}"
 #MLX_LM="${MLX_LM:-mlx-lm}"
 # Default output token cap (mlx_lm.server's own default of 512 truncates):
 #MLX_MAX_TOKENS="${MLX_MAX_TOKENS:-16384}"
+# Server-side sampling floor for mlx_lm.server (blank = auto per family). Stops the
+# greedy-default repetition loops; e.g. '--temp 0.7 --top-p 0.8 --top-k 20 --min-p 0'.
+# (The repetition penalty can't be set here -- mlx has no flag for it; it's delivered
+# via Open WebUI's sampling defaults / per-request. Set ' ' to disable the floor.)
+#MLX_SAMPLING="${MLX_SAMPLING:-}"
 EOF
     echo "created $CONFIG"
   else
@@ -211,6 +217,7 @@ EOF
   echo "  -- MLX --"
   echo "  MLX_LM         = $MLX_LM"
   echo "  MLX_MAX_TOKENS = $MLX_MAX_TOKENS"
+  echo "  MLX_SAMPLING   = ${MLX_SAMPLING:-(auto per family)}"
 }
 
 # Print '*' if a .gguf matching glob $1 exists anywhere under LLAMA_CACHE, else ' '.
@@ -275,29 +282,53 @@ list_models() {
 }
 
 # Echo recommended OpenAI sampling defaults (JSON) for $MODEL, by model family,
-# for Open WebUI's DEFAULT_MODEL_PARAMS. Core keys only (temperature, top_p) --
-# universally honored by both backends and the Open WebUI param layer; top_k /
-# min_p are left to manual per-model Advanced Params. This is only a BASELINE:
-# anything you set per-model or per-chat in the UI still wins.
+# for Open WebUI's DEFAULT_MODEL_PARAMS. Includes the anti-loop pair
+# (repetition_penalty + repetition_context_size) since the chat path is the only
+# way to deliver them to mlx_lm.server (it has no CLI flag for them). This is only
+# a BASELINE: anything you set per-model or per-chat in the UI still wins, and
+# whether a given key reaches the backend depends on Open WebUI forwarding it.
 #   YYAMA_PARAMS, when set, replaces the preset wholesale ('{}' = no defaults).
 sampling_params() {
   [ -n "$YYAMA_PARAMS" ] && {
     printf '%s' "$YYAMA_PARAMS"
     return
   }
+  # repetition_penalty + repetition_context_size are the anti-loop levers. The
+  # context size MATTERS: mlx_lm.server's default is only 20 tokens -- far too
+  # small to even see a multi-line repetition -- so we pass 256 explicitly. mlx
+  # honors these per-request (no server-side CLI flag exists), delivered here via
+  # Open WebUI's DEFAULT_MODEL_PARAMS; harnesses/raw API should send them too.
   case "$MODEL" in
   # Qwen3 thinking models: temp 0.6 / top_p 0.95 (never greedy -- it loops).
   # coder/coder-max are Qwen3.6-27B dense with thinking, so they get this preset.
   nano | nano-max | fast | small | reasoning | qwen36 | qwen | reasoning-max | coder | coder-max | mlx-reasoning | mlx-reasoning-max)
-    printf '{"temperature":0.6,"top_p":0.95}' ;;
+    printf '{"temperature":0.6,"top_p":0.95,"top_k":20,"repetition_penalty":1.1,"repetition_context_size":256}' ;;
   # Qwen instruct / non-thinking: temp 0.7 / top_p 0.8.
   reasoning-xl | qwen-next | mlx-fast | mlx-coder | mlx-xl)
-    printf '{"temperature":0.7,"top_p":0.8}' ;;
-  # Gemma family: temp 1.0 / top_p 0.95 (not the Qwen values).
+    printf '{"temperature":0.7,"top_p":0.8,"top_k":20,"repetition_penalty":1.1,"repetition_context_size":256}' ;;
+  # Gemma family: temp 1.0 / top_p 0.95, top_k 64 (not the Qwen values).
   gemma | gemma-max | gemma-pro | vision | mtp | mtp-max)
-    printf '{"temperature":1.0,"top_p":0.95}' ;;
+    printf '{"temperature":1.0,"top_p":0.95,"top_k":64,"repetition_penalty":1.1,"repetition_context_size":256}' ;;
   *)
     printf '{}' ;; # unknown -> no baseline; let Open WebUI/the backend decide
+  esac
+}
+
+# Server-side sampling defaults for mlx_lm.server (real CLI flags: --temp/--top-p/
+# --top-k/--min-p). Without these the server runs GREEDY (temp 0) whenever a client
+# omits sampling -- the classic cause of endless repetition. This sets the model's
+# recommended sampling as a floor that applies no matter the client (Open WebUI,
+# a coding harness, or raw curl); per-request values still override it. The
+# repetition penalty is NOT a server flag in mlx_lm, so it can't be forced here --
+# it rides along via Open WebUI (sampling_params) or per-request from harnesses.
+# Override the whole set with MLX_SAMPLING (raw flags); MLX_SAMPLING=' ' = none.
+mlx_sampling_flags() {
+  [ -n "${MLX_SAMPLING:-}" ] && { printf '%s' "$MLX_SAMPLING"; return; }
+  case "$MODEL" in
+  mlx-reasoning | mlx-reasoning-max) # Qwen3 thinking
+    printf -- '--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0' ;;
+  *) # Qwen instruct / coder (mlx-fast, mlx-coder, mlx-xl)
+    printf -- '--temp 0.7 --top-p 0.8 --top-k 20 --min-p 0' ;;
   esac
 }
 
@@ -562,7 +593,7 @@ run_mlx() {
     # Foreground (not exec) so launch_webui's trap reaps Open WebUI on exit.
     launch_webui "$YYAMA_API_URL"
     set -x
-    uvx --from "$MLX_LM" mlx_lm.server --model "$HF" --host "$YYAMA_HOST" --port "$YYAMA_API_PORT" --max-tokens "$MLX_MAX_TOKENS" "$@"
+    uvx --from "$MLX_LM" mlx_lm.server --model "$HF" --host "$YYAMA_HOST" --port "$YYAMA_API_PORT" --max-tokens "$MLX_MAX_TOKENS" $(mlx_sampling_flags) "$@"
   else
     # API-only (no UI).
     announce_urls "yyama: MLX OpenAI API -> " "$YYAMA_API_PORT"
@@ -572,6 +603,7 @@ run_mlx() {
       --host "$YYAMA_HOST" \
       --port "$YYAMA_API_PORT" \
       --max-tokens "$MLX_MAX_TOKENS" \
+      $(mlx_sampling_flags) \
       "$@"
   fi
 }
