@@ -37,7 +37,7 @@ yyama           # help
 - Anything after that is passed straight through to the selected backend (`llama.cpp` or `mlx_lm`).
 
 ```sh
-yyama coder                                # 16 GB-safe coder + web UI (llama.cpp)
+yyama coder                                # Qwen3.6-27B dense coder + web UI (48 GB)
 yyama reasoning-max cli                    # full-quality 35B MoE, terminal chat (48 GB)
 yyama mlx-coder                            # 30B MoE coder via MLX + Open WebUI
 YYAMA_CTX=max YYAMA_KV=q8_0 yyama gemma     # full native context, KV-quantized
@@ -52,10 +52,8 @@ Fit on 16 GB: `+` fits · `~` tight · `x` needs 48 GB.
 | `nano`          | Qwen3.5-4B            | UD-Q5_K_XL | 3.25 GB | `+` | 256K (1M YaRN) |
 | `nano-max`      | Qwen3.5-4B            | Q8_0       | 4.48 GB | `+` | 256K (1M YaRN) |
 | `fast`          | Qwen3-8B              | UD-Q5_K_XL | 5.9 GB  | `+` | 32K (128K YaRN) |
-| `coder`         | Qwen2.5-Coder-14B    | Q5_K_M     | 10.5 GB | `+` | 32K (128K YaRN) |
-| `coder-max`     | Qwen2.5-Coder-14B    | Q8_0       | 15.7 GB | `x` | 32K (128K YaRN) |
-| `coder-pro`     | Qwen3.6-27B **dense**| UD-Q4_K_XL | ~16.5 GB| `x` | 256K (1M YaRN) |
-| `coder-pro-max` | Qwen3.6-27B **dense**| Q6_K       | ~22 GB  | `x` | 256K (1M YaRN) |
+| `coder`         | Qwen3.6-27B **dense**| UD-Q4_K_XL | ~16.5 GB| `x` | 256K (1M YaRN) |
+| `coder-max`     | Qwen3.6-27B **dense**| Q6_K       | ~22 GB  | `x` | 256K (1M YaRN) |
 | `reasoning`     | Qwen3.6-35B-A3B MoE  | UD-Q2_K_XL | 12.3 GB | `~` | 256K (1M YaRN) |
 | `reasoning-max` | Qwen3.6-35B-A3B MoE  | UD-Q4_K_M  | 22.1 GB | `x` | 256K (1M YaRN) |
 | `reasoning-xl`  | Qwen3-Next-80B-A3B   | UD-Q3_K_XL | 35.6 GB | `x` | 256K |
@@ -75,19 +73,22 @@ with only ~3B active params, so it keeps the same speed class as `reasoning-max`
 far more knowledge. Its hybrid architecture is still young in `llama.cpp`, though — on
 Apple Silicon it currently runs much faster under **MLX** (see [`mlx-xl`](#mlx-backend)).
 
-**`coder` vs `coder-pro` — dense beats MoE for code.** The `coder` aliases (Qwen2.5-Coder-14B)
-stay because they're lean and 16 GB-safe. But the model the local-coding community reaches
-for now is **Qwen3.6-27B dense** (`coder-pro`). A MoE's quality tracks roughly the geometric
-mean of its total and active params — so the `reasoning` 35B-A3B MoE behaves like a ~19B dense
-(`sqrt(35·10) ≈ 19`) and is fast, while a true 27B dense is slower but noticeably stronger on
-real coding tasks. Pick `coder-pro` (or `reasoning`/`mlx-coder` for MoE speed) over the older
-14B when quality matters. `gemma-pro` (gemma-4-26B-A4B, **QAT** build) is the non-coding
-workhorse — quantization-aware training keeps near-`bf16` quality at 4-bit, and the 4B-active
-MoE is fast for docs, summaries, translation, and code review.
+**`coder` is Qwen3.6-27B dense — dense beats MoE for code.** A MoE's quality tracks roughly the
+geometric mean of its total and active params, so the `reasoning` 35B-A3B MoE behaves like a
+~19B dense (`sqrt(35·10) ≈ 19`) and is fast, while a true 27B dense is slower but noticeably
+stronger on real coding tasks — which is why `coder` is the dense model and not a same-size MoE.
+Reach for `reasoning`/`mlx-coder` (MoE) when you want speed over peak quality. `gemma-pro`
+(gemma-4-26B-A4B, **QAT** build) is the non-coding workhorse — quantization-aware training keeps
+near-`bf16` quality at 4-bit, and the 4B-active MoE is fast for docs, summaries, translation,
+and code review.
+
+These dense coders are 48 GB-class. On a 16 GB box there isn't a great *dedicated* coder
+(sub-30B dense isn't worth much for code); lean on the squeezed `reasoning` MoE, the MLX
+`mlx-coder`, or a frontier model for the heavy lifting and a local model for the rest.
 
 > **Quant floor for coding.** Don't run a coder below ~`Q6` if you can fit it. Low quants
 > (`Q4` and under) loop more and botch edit/tool calls; the re-rolls cost more wall-clock than
-> the slightly slower decode of a higher quant. `coder-pro-max` (`Q6_K`) exists for this — what
+> the slightly slower decode of a higher quant. `coder-max` (`Q6_K`) exists for this — what
 > you optimize is task-completion time, not tokens/sec.
 
 Defaults use a conservative 8–16K context so they're safe on 16 GB. Run any model at
@@ -133,8 +134,8 @@ anything you tweak per-model or per-chat in the UI still wins.
 
 | family | aliases | defaults |
 |---|---|---|
-| Qwen3 thinking | `nano`, `nano-max`, `fast`, `reasoning`, `reasoning-max`, `coder-pro`, `coder-pro-max`, `mlx-reasoning` | `temperature 0.6, top_p 0.95` |
-| Qwen instruct | `coder`, `coder-max`, `reasoning-xl`, `mlx-fast`, `mlx-coder`, `mlx-xl` | `temperature 0.7, top_p 0.8` |
+| Qwen3 thinking | `nano`, `nano-max`, `fast`, `coder`, `coder-max`, `reasoning`, `reasoning-max`, `mlx-reasoning`, `mlx-reasoning-max` | `temperature 0.6, top_p 0.95` |
+| Qwen instruct | `reasoning-xl`, `mlx-fast`, `mlx-coder`, `mlx-xl` | `temperature 0.7, top_p 0.8` |
 | Gemma | `gemma`, `gemma-max`, `gemma-pro`, `vision`, `mtp`, `mtp-max` | `temperature 1.0, top_p 0.95` |
 
 Only `temperature`/`top_p` are baked in — they're honored by both backends and the Open
@@ -184,6 +185,7 @@ with `*`.
 | `mlx-fast`      | Qwen3-4B-Instruct-2507   | 4-bit | ~2.4 GB  | snappy **non-thinking** — answers directly (ideal for the chat UI) |
 | `mlx-coder`     | Qwen3-Coder-30B-A3B MoE  | 4-bit | ~17.2 GB | non-thinking coder, 3B active — fast; agentic coding & tool use |
 | `mlx-reasoning` | Qwen3.6-35B-A3B MoE      | 4-bit | ~20.4 GB | frontier reasoner — MLX twin of `reasoning-max` |
+| `mlx-reasoning-max` | Qwen3.6-35B-A3B MoE  | 6-bit | ~26 GB   | same model, near-lossless 6-bit (quality option, 48 GB) |
 | `mlx-xl`        | Qwen3-Next-80B-A3B MoE   | 4-bit | ~44.8 GB | smartest; **tight** on 48 GB (see note) |
 
 ```sh
@@ -232,9 +234,9 @@ OpenAI-compatible endpoint on `:8081`. Point any harness at it — most experien
 coding models lives here, not in the chat box. Run a coder headless and aim a tool at it:
 
 ```sh
-YYAMA_WEBUI=0 yyama coder-pro          # serve Qwen3.6-27B on :8080, OpenAI API, no Open WebUI
+YYAMA_WEBUI=0 yyama coder              # serve Qwen3.6-27B on :8080, OpenAI API, no Open WebUI
 # or keep the UI and use the API on :8081 alongside it:
-yyama coder-pro                        # Open WebUI on :8080, OpenAI API on :8081
+yyama coder                            # Open WebUI on :8080, OpenAI API on :8081
 ```
 
 Wire it into a harness by base URL + a throwaway key (`local`) + model name (`local`):
@@ -264,7 +266,7 @@ working context modest: quality and speed degrade well before the max window —
 starting a fresh turn around 75 % of the window beats riding it to the limit.
 
 > **Loops at long context?** If a model spirals into repetition deep into a session, try
-> llama.cpp's `top-n-sigma` sampler — pass it straight through: `yyama coder-pro server --top-n-sigma 1`.
+> llama.cpp's `top-n-sigma` sampler — pass it straight through: `yyama coder server --top-n-sigma 1`.
 > Long-context coherence is largely a sampling problem, and `top-n-sigma` holds up where
 > `top_p`/`top_k` degrade.
 
@@ -337,7 +339,7 @@ mv ~/.cache/huggingface/hub/models--*  ~/.cache/yyama/   # MLX repos
   cache warm across Qwen3.6 thinking turns — the combination is what makes agent loops fast.
 - **KV cache:** quantize the **value** cache (`YYAMA_KV=q8_0`) but leave the **key** cache at
   `f16`; quantizing K is what breaks tool-call JSON and triggers loops.
-- **Quant for coding:** prefer `≥ Q6` (`coder-pro-max`). Lower quants loop and botch edits, and
+- **Quant for coding:** prefer `≥ Q6` (`coder-max`). Lower quants loop and botch edits, and
   the re-rolls cost more wall-clock than the slower decode of a higher quant.
 - On 16 GB, if a large context bumps the default Metal GPU cap, raise the wired limit:
   `sudo sysctl iogpu.wired_limit_mb=13000`.

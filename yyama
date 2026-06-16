@@ -12,10 +12,11 @@
 #   yyama config             (create / show the config file)
 #   yyama                    (prints help)
 #
-#   <model>  llama.cpp:  nano | fast | coder | coder-pro | reasoning | gemma | vision | mtp
+#   <model>  llama.cpp:  nano | fast | coder | reasoning | gemma | vision | mtp
 #                        (append -max for the 48GB-class quant; reasoning-xl = 80B;
-#                         coder-pro = Qwen3.6-27B dense; gemma-pro = QAT MoE)
+#                         coder = Qwen3.6-27B dense; gemma-pro = QAT MoE)
 #            MLX:        mlx-fast | mlx-coder | mlx-reasoning | mlx-xl
+#                        (mlx-reasoning-max = 6-bit, near-lossless)
 #   [mode]   server (default; Open WebUI :8080, OpenAI API :8081) | cli (terminal chat)
 #            (YYAMA_WEBUI=0 -> llama's own built-in UI, or MLX API-only)
 #
@@ -174,8 +175,8 @@ YYAMA_CACHE="${YYAMA_CACHE:-$HOME/.cache/yyama}"
 # value for text-only / coding use to free that RAM:
 #YYAMA_NOMM="${YYAMA_NOMM:-}"
 
-# Speculative decoding: a small draft-model repo to pair with a dense model,
-# e.g. Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF:Q8_0 for the coder:
+# Speculative decoding: a small SAME-FAMILY draft-model repo (shared tokenizer)
+# to pair with a dense model, e.g. unsloth/Qwen3-0.6B-GGUF:Q8_0 for the coder:
 #YYAMA_DRAFT="${YYAMA_DRAFT:-}"
 
 # --- MLX knobs (mlx-* models) --------------------------------------------
@@ -235,7 +236,7 @@ mark_mlx() {
 # llama.cpp catalog row: $1 = cache glob, $2 = the descriptive columns.
 row_gguf() { printf "  %s %s\n" "$(mark_gguf "$1")" "$2"; }
 # MLX catalog row: $1 alias, $2 repo, $3 size, $4 description.
-row_mlx() { printf "  %s %-13s %-46s %-8s %s\n" "$(mark_mlx "$2")" "$1" "$2" "$3" "$4"; }
+row_mlx() { printf "  %s %-17s %-46s %-8s %s\n" "$(mark_mlx "$2")" "$1" "$2" "$3" "$4"; }
 
 list_models() {
   echo "Available models   ('*' = cached in $YYAMA_CACHE)"
@@ -246,10 +247,8 @@ list_models() {
   row_gguf "*Qwen3.5-4B-UD-Q5_K_XL*.gguf" "nano           Qwen3.5-4B           UD-Q5_K_XL   3.25GB +   native 256K (1M YaRN)    tiny tool-caller, thinking + tool calling"
   row_gguf "*Qwen3.5-4B-Q8_0*.gguf" "nano-max       Qwen3.5-4B           Q8_0         4.48GB +   native 256K (1M YaRN)    tiny tool-caller, near-lossless"
   row_gguf "*Qwen3-8B-UD-Q5_K_XL*.gguf" "fast           Qwen3-8B             UD-Q5_K_XL   5.9GB  +   native 32K (128K YaRN)   snappy general model, thinking + tool calling"
-  row_gguf "*Coder-14B-Instruct-Q5_K_M*.gguf" "coder          Qwen2.5-Coder-14B    Q5_K_M      10.5GB  +   native 32K (128K YaRN)   lean 16GB-safe coder, fast"
-  row_gguf "*Coder-14B-Instruct-Q8_0*.gguf" "coder-max      Qwen2.5-Coder-14B    Q8_0        15.7GB  x   native 32K (128K YaRN)   near-lossless 14B coder"
-  row_gguf "*Qwen3.6-27B-UD-Q4_K_XL*.gguf" "coder-pro      Qwen3.6-27B dense    UD-Q4_K_XL  ~16.5GB x   native 256K (1M YaRN)    community-favorite dense coder (thinking)"
-  row_gguf "*Qwen3.6-27B-Q6_K*.gguf" "coder-pro-max  Qwen3.6-27B dense    Q6_K        ~22GB   x   native 256K (1M YaRN)    dense coder at quality quant (>=Q6)"
+  row_gguf "*Qwen3.6-27B-UD-Q4_K_XL*.gguf" "coder          Qwen3.6-27B dense    UD-Q4_K_XL  ~16.5GB x   native 256K (1M YaRN)    dense coder (thinking) -- best local coder"
+  row_gguf "*Qwen3.6-27B-Q6_K*.gguf" "coder-max      Qwen3.6-27B dense    Q6_K        ~22GB   x   native 256K (1M YaRN)    dense coder at quality quant (>=Q6)"
   row_gguf "*Qwen3.6-35B-A3B-UD-Q2_K_XL*.gguf" "reasoning      Qwen3.6-35B-A3B MoE  UD-Q2_K_XL  12.3GB  ~   native 256K (1M YaRN)    frontier reasoning, 16GB-squeezed"
   row_gguf "*Qwen3.6-35B-A3B-UD-Q4_K_M*.gguf" "reasoning-max  Qwen3.6-35B-A3B MoE  UD-Q4_K_M   22.1GB  x   native 256K (1M YaRN)    frontier reasoning, full quality"
   row_gguf "*Qwen3-Next-80B-A3B*UD-Q3_K_XL*.gguf" "reasoning-xl   Qwen3-Next-80B-A3B   UD-Q3_K_XL  35.6GB  x   native 256K              80B MoE, 3B active -- biggest that fits 48GB"
@@ -268,6 +267,7 @@ list_models() {
   row_mlx mlx-fast "mlx-community/Qwen3-4B-Instruct-2507-4bit" "~2.4GB" "snappy non-thinking instruct -- answers directly (good for chat UIs)"
   row_mlx mlx-coder "mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit" "~17.2GB" "30B MoE coder, 3B active -- fast, non-thinking; agentic coding & tools"
   row_mlx mlx-reasoning "mlx-community/Qwen3.6-35B-A3B-4bit" "~20.4GB" "frontier 35B MoE reasoner (MLX twin of 'reasoning-max')"
+  row_mlx mlx-reasoning-max "mlx-community/Qwen3.6-35B-A3B-6bit" "~26GB" "same model at 6-bit -- near-lossless quality option (48GB)"
   row_mlx mlx-xl "mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit" "~44.8GB" "80B MoE, 3B active -- smartest; TIGHT on 48GB (see note)"
   echo
   echo "  NOTE: 'mlx-xl' (44.8GB) leaves little headroom on a 48GB box. If it OOMs, raise the"
@@ -287,11 +287,11 @@ sampling_params() {
   }
   case "$MODEL" in
   # Qwen3 thinking models: temp 0.6 / top_p 0.95 (never greedy -- it loops).
-  # coder-pro is Qwen3.6-27B dense with thinking, so it gets the thinking preset.
-  nano | nano-max | fast | small | reasoning | qwen36 | qwen | reasoning-max | coder-pro | coder-pro-max | mlx-reasoning)
+  # coder/coder-max are Qwen3.6-27B dense with thinking, so they get this preset.
+  nano | nano-max | fast | small | reasoning | qwen36 | qwen | reasoning-max | coder | coder-max | mlx-reasoning | mlx-reasoning-max)
     printf '{"temperature":0.6,"top_p":0.95}' ;;
-  # Qwen instruct / non-thinking (incl. coder): temp 0.7 / top_p 0.8.
-  coder | coder-max | reasoning-xl | qwen-next | mlx-fast | mlx-coder | mlx-xl)
+  # Qwen instruct / non-thinking: temp 0.7 / top_p 0.8.
+  reasoning-xl | qwen-next | mlx-fast | mlx-coder | mlx-xl)
     printf '{"temperature":0.7,"top_p":0.8}' ;;
   # Gemma family: temp 1.0 / top_p 0.95 (not the Qwen values).
   gemma | gemma-max | gemma-pro | vision | mtp | mtp-max)
@@ -394,14 +394,6 @@ run_llama() {
     CTX=16384
     ;;
   coder)
-    HF="Qwen/Qwen2.5-Coder-14B-Instruct-GGUF:Q5_K_M"
-    CTX=16384
-    ;;
-  coder-max)
-    HF="Qwen/Qwen2.5-Coder-14B-Instruct-GGUF:Q8_0"
-    CTX=16384
-    ;;
-  coder-pro)
     # Qwen3.6-27B DENSE: the community's preferred local coder. Dense beats the
     # same-era 35B-A3B MoE on coding (a MoE's quality tracks ~sqrt(total*active)
     # params, so 35B-A3B ~= a ~19B dense), at the cost of speed. 48GB-class.
@@ -409,7 +401,7 @@ run_llama() {
     CTX=8192
     EXTRA="$THINK"
     ;;
-  coder-pro-max)
+  coder-max)
     # Q6_K: don't run a coder below ~Q6 if you can help it -- the loops and botched
     # edit calls a low quant causes cost more wall-clock than the slower decode.
     HF="unsloth/Qwen3.6-27B-GGUF:Q6_K"
@@ -490,8 +482,9 @@ run_llama() {
   # vision/audio projector to free its RAM -- handy on 16GB for coding agents.
   [ -n "$YYAMA_NOMM" ] && COMMON="$COMMON --no-mmproj"
 
-  # Optional speculative decoding with a small draft model, e.g.
-  #   YYAMA_DRAFT=Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF:Q8_0  for the dense coder.
+  # Optional speculative decoding with a small SAME-FAMILY draft model (shared
+  # tokenizer), e.g.  YYAMA_DRAFT=unsloth/Qwen3-0.6B-GGUF:Q8_0  to draft for the
+  # Qwen3.x dense coder.
   [ -n "$YYAMA_DRAFT" ] && COMMON="$COMMON --hf-repo-draft $YYAMA_DRAFT"
 
   # Terminal chat: llama-cli, hand the TTY straight over.
@@ -539,6 +532,9 @@ run_mlx() {
   mlx-fast) HF="mlx-community/Qwen3-4B-Instruct-2507-4bit" ;;
   mlx-coder) HF="mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit" ;;
   mlx-reasoning) HF="mlx-community/Qwen3.6-35B-A3B-4bit" ;;
+  # 6-bit twin of mlx-reasoning: ~near-lossless, fits 48GB. The thread's Mac users
+  # call 6-bit "near perfect" -- the same quality-over-tok/s call as coder-max.
+  mlx-reasoning-max) HF="mlx-community/Qwen3.6-35B-A3B-6bit" ;;
   mlx-xl) HF="mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit" ;;
   *)
     echo "error: unknown model '$MODEL'" >&2
