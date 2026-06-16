@@ -31,7 +31,7 @@ yyama           # help
 ```
 
 - `<model>` — an alias from the tables below. Plain aliases run on llama.cpp (append `-max` for the 48 GB-class quant); `mlx-*` aliases run on MLX.
-- `[mode]` — `server` (default; web UI at <http://localhost:8080>) or `cli` (terminal chat).
+- `[mode]` — `server` (default) or `cli` (terminal chat). In `server` mode, **Open WebUI** opens at <http://localhost:8080> in front of the backend's OpenAI API on `:8081` (see [Web UI](#web-ui)); `YYAMA_WEBUI=0` opts out to the native path.
 - Anything after that is passed straight through to the selected backend (`llama.cpp` or `mlx_lm`).
 
 ```sh
@@ -78,6 +78,66 @@ so the larger KV cache still fits.
 > prediction speedup is marginal and can occasionally garble markup in agent UIs — use
 > `gemma` for everyday work and reach for `mtp` only to benchmark.
 
+## Web UI
+
+In `server` mode, **[Open WebUI](https://github.com/open-webui/open-webui)** is the
+front-end for **both** backends. The active backend runs as a pure OpenAI-compatible API
+on `:8081` (`YYAMA_API_PORT`), and Open WebUI opens at <http://localhost:8080>
+(`WEBUI_PORT`), pre-pointed at it:
+
+```
+browser ─► Open WebUI (:8080) ─► backend OpenAI API (:8081)
+                                  llama-server --no-webui  |  mlx_lm.server
+```
+
+Open WebUI runs via `uvx` (no install beyond [`uv`](https://docs.astral.sh/uv/)) in the
+background and is stopped automatically when you quit (incl. Ctrl-C). First run is slow
+while `uvx` fetches it; logs go to `$TMPDIR/yyama-webui.log`. Only one backend runs at a
+time, so both share the `:8081` API port. The UI runs without a sign-in screen
+(`WEBUI_AUTH=False`) — export `WEBUI_AUTH=True` for accounts. Its state (sqlite db,
+uploads, secret key) lives in `WEBUI_DATA_DIR` (default `$YYAMA_CACHE/open-webui`), so
+nothing is written to your launch directory.
+
+**Opt-out (`YYAMA_WEBUI=0`)** falls back to each backend's native behavior — and llama
+then needs no `uvx`/Python:
+
+- **llama** → `llama-server`'s own lightweight built-in UI (+ API) on `:8080`.
+- **mlx** → `mlx_lm.server` API-only on `:8081` (MLX has no UI of its own).
+
+### Sampling defaults
+
+`yyama` sets Open WebUI's `DEFAULT_MODEL_PARAMS` automatically based on the model's
+family, so each model gets sane sampling out of the box (and — because
+`ENABLE_PERSISTENT_CONFIG=False` — it's reapplied on every launch). It's a **baseline**:
+anything you tweak per-model or per-chat in the UI still wins.
+
+| family | aliases | defaults |
+|---|---|---|
+| Qwen3 thinking | `nano`, `nano-max`, `fast`, `reasoning`, `reasoning-max`, `mlx-reasoning` | `temperature 0.6, top_p 0.95` |
+| Qwen instruct | `coder`, `coder-max`, `reasoning-xl`, `mlx-fast`, `mlx-coder`, `mlx-xl` | `temperature 0.7, top_p 0.8` |
+| Gemma | `gemma`, `gemma-max`, `vision`, `mtp`, `mtp-max` | `temperature 1.0, top_p 0.95` |
+
+Only `temperature`/`top_p` are baked in — they're honored by both backends and the Open
+WebUI param layer. For `top_k`/`min_p`/`repetition_penalty` (Qwen suggests `top_k 20`,
+`min_p 0`; never greedy) use the per-model **Advanced Params** in the UI — `mlx_lm.server`
+may ignore them, while `llama-server` honors them. Override the whole preset with
+`YYAMA_PARAMS` (raw JSON), e.g. `YYAMA_PARAMS='{"temperature":0.3}' yyama coder`, or
+`YYAMA_PARAMS='{}'` to send no defaults.
+
+> **LAN access (no reverse proxy needed).** Binding `0.0.0.0` (the `YYAMA_HOST` default) means the UI answers on **both** `localhost` *and* your Mac's LAN IP at once — so on launch `yyama` prints both URLs:
+> ```
+> yyama: launching Open WebUI -> http://localhost:8080
+>                                http://192.168.1.42:8080  (LAN)
+> ```
+> Open it from another machine at the LAN URL. You do **not** need to change `YYAMA_API_URL`: Open WebUI proxies API calls *server-side* (its backend on the Mac dials `localhost:8081`), so the browser never contacts the backend API directly — no CORS, no hardcoded-`localhost`. (Set `YYAMA_HOST=127.0.0.1` to bind localhost-only; the LAN line is then omitted.)
+
+> **Running the UI in Docker?** The UI reaches the API at `YYAMA_API_URL` (default `http://localhost:8081/v1`). When Open WebUI runs in a container (Docker/OrbStack) but the backend runs natively, the container's `localhost` is *not* your Mac — so the UI shows *"Server unavailable."* Point it at the host instead:
+> ```sh
+> YYAMA_API_URL=http://host.docker.internal:8081/v1 yyama mlx-reasoning
+> ```
+
+> **`--no-webui` caveat:** a [known llama.cpp bug](https://github.com/ggml-org/llama.cpp/issues/18155) makes `--no-webui` a no-op in some builds, so llama's own UI may *also* stay reachable on `:8081`. Harmless — you use Open WebUI on `:8080`; the `:8081` API is identical either way.
+
 ## MLX backend
 
 `llama.cpp` uses its own **Metal** backend (hand-written compute shaders); it does *not*
@@ -86,32 +146,12 @@ memory and the Neural Accelerators. For most models the two are close, but for t
 MoE architectures (e.g. Qwen3-Next) MLX is currently **~2× faster** on Apple Silicon, since
 `llama.cpp`'s support for them is still maturing.
 
-The `mlx-*` aliases run on MLX. They need no install beyond [`uv`](https://docs.astral.sh/uv/)
-(`brew install uv`) — each launch runs `mlx-lm` in an ephemeral environment via `uvx`.
-
-```sh
-yyama mlx-<model> [mode] [extra mlx_lm args...]
-yyama list      # catalog (includes the MLX section)
-```
-
-- `[mode]` — `server` (default; OpenAI-compatible API at <http://localhost:8081>) or `cli` (terminal chat).
-- **Web UI:** `mlx_lm.server` is API-only, so `server` mode also launches **[Open WebUI](https://github.com/open-webui/open-webui)** in the background (via `uvx`, no install) at <http://localhost:8080> — the same address as the llama.cpp built-in UI, so it's one bookmark whichever backend you run — pre-pointed at the MLX endpoint. It's stopped automatically when you quit. First run is slow while `uvx` fetches it; logs go to `$TMPDIR/yyama-mlx-webui.log`. Set `MLX_WEBUI=0` for API-only, or `WEBUI_PORT` to move it. Its state (sqlite db, uploads, JWT secret) lives in `WEBUI_DATA_DIR` (default `$YYAMA_CACHE/open-webui`) — passing the secret via env means nothing is written to your launch directory. (The MLX *API* is on `8081`, so no clash there — just don't run a plain `yyama` model on `8080` and this UI at the same time.)
-- Models download into the **same shared cache** (`YYAMA_CACHE`, default `~/.cache/yyama`). Both backends use the standard HuggingFace `models--org--name/` layout, so GGUF and MLX repos sit side by side as separate `models--*` dirs in one directory — different repos and formats, so they never collide. `yyama list` marks already-cached models (GGUF and MLX) with `*`.
-- The MLX API port defaults to `8081` (set via `MLX_PORT`) so it won't clash with the llama.cpp `8080`.
-
-By default the UI runs without a sign-in screen (`WEBUI_AUTH=False`) and binds `0.0.0.0` like the API, so it's reachable on the LAN — export `WEBUI_AUTH=True` if you want accounts. To point the same UI at **both** backends (GGUF on `:8080` and MLX on `:8081`), run `MLX_WEBUI=0 yyama mlx-… `, start Open WebUI yourself, and add both `…/v1` URLs as connections.
-
-> **LAN access (no reverse proxy needed).** Binding `0.0.0.0` means the UI answers on **both** `localhost` *and* your Mac's LAN IP at the same time — so on launch `yyama` prints both URLs, e.g.:
-> ```
-> yyama: launching Open WebUI -> http://localhost:8080
->                                http://192.168.1.42:8080  (LAN)
-> ```
-> Open it from another machine at the LAN URL. You do **not** need to change `MLX_API_URL` for this: Open WebUI proxies API calls *server-side* (its backend on the Mac dials `localhost:8081`), so the browser never contacts the MLX API directly and there's no CORS or hardcoded-`localhost` problem. `MLX_API_URL` only changes for the in-container case below. (Set `YYAMA_HOST=127.0.0.1` to bind localhost-only; the LAN line is then omitted.) The llama.cpp `server` mode prints the same pair for its built-in UI.
-
-> **Running the UI in Docker?** The UI reaches the API at `MLX_API_URL` (default `http://localhost:8081/v1`). When Open WebUI runs in a container (Docker/OrbStack) but `mlx-lm` runs natively, the container's `localhost` is *not* your Mac — so the UI shows *"Server unavailable / unreachable."* Point it at the host instead:
-> ```sh
-> MLX_API_URL=http://host.docker.internal:8081/v1 yyama mlx-reasoning
-> ```
+The `mlx-*` aliases run on MLX via `mlx-lm` (through `uvx`, no install beyond
+[`uv`](https://docs.astral.sh/uv/)). `cli` mode is a terminal chat (`mlx_lm.chat`);
+`server` mode is fronted by [Open WebUI](#web-ui) exactly like the llama.cpp backend.
+Models download into the **same shared cache** (`YYAMA_CACHE`) in the standard HuggingFace
+`models--org--name/` layout, sitting beside the GGUF repos; `yyama list` marks cached ones
+with `*`.
 
 > **Answers truncated mid-sentence / thinking model shows the drop-down but no answer?**
 > 1. **Token cap (most common).** `mlx_lm.server`'s built-in default is only **512** `max_tokens`, so when a client omits the limit the answer is cut off at 512 (a thinking model can even spend the whole budget thinking and emit nothing — "Thought for Ns" then silence). `yyama` now passes `--max-tokens` server-side (default **16384**) for MLX models, so this is fixed regardless of what the UI sends. It's an output ceiling, not a preallocation — the KV cache grows lazily, so a high value costs nothing until an answer is actually that long. The default is safe on 16 GB (with `mlx-fast`) and 48 GB alike; lower it (`MLX_MAX_TOKENS=8192 yyama mlx-xl`) only on a tight 48 GB box where the 80B weights leave little headroom. Don't rely on Open WebUI's **Max Tokens** field: it isn't always sent, which is why the server default matters.
@@ -127,7 +167,7 @@ By default the UI runs without a sign-in screen (`WEBUI_AUTH=False`) and binds `
 | `mlx-xl`        | Qwen3-Next-80B-A3B MoE   | 4-bit | ~44.8 GB | smartest; **tight** on 48 GB (see note) |
 
 ```sh
-yyama mlx-reasoning             # serve the 35B reasoner + OpenAI API on :8081
+yyama mlx-reasoning             # 35B reasoner: Open WebUI + OpenAI API on :8081
 yyama mlx-xl cli                # 80B MoE, terminal chat
 ```
 
@@ -137,15 +177,17 @@ yyama mlx-xl cli                # 80B MoE, terminal chat
 
 ## API & images
 
-In `server` mode `llama-server` exposes an **OpenAI-compatible** REST API alongside the
-web UI, so any OpenAI client works — just point it at the local server with a throwaway
-key:
+In `server` mode the active backend exposes an **OpenAI-compatible** REST API on `:8081`
+(`YYAMA_API_PORT`) — this is what Open WebUI talks to, and any OpenAI client can use it
+too; just point it at the local server with a throwaway key:
 
 ```python
 from openai import OpenAI
-client = OpenAI(base_url="http://localhost:8080/v1", api_key="local")
+client = OpenAI(base_url="http://localhost:8081/v1", api_key="local")
 client.chat.completions.create(model="local", messages=[{"role": "user", "content": "hi"}])
 ```
+
+(In the `YYAMA_WEBUI=0` native opt-out, llama.cpp serves its API on `:8080` instead.)
 
 Endpoints: `/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/v1/embeddings`.
 
@@ -177,11 +219,21 @@ Shared:
 | `YYAMA_HOST`  | `0.0.0.0`           | server bind address (`127.0.0.1` = localhost only) |
 | `THREADS`     | `8`                 | CPU threads |
 
+Front-end / ports (both backends):
+
+| variable | default | meaning |
+|---|---|---|
+| `YYAMA_WEBUI`    | `1`                 | `1` = Open WebUI front-end; `0` = native (llama's own UI / MLX API-only) |
+| `WEBUI_PORT`     | `8080`              | Open WebUI port (also llama's native UI port when `YYAMA_WEBUI=0`) |
+| `YYAMA_API_PORT` | `8081`              | backend OpenAI-compatible API port (`llama-server` / `mlx_lm.server`) |
+| `YYAMA_API_URL`  | `http://localhost:$YYAMA_API_PORT/v1` | URL Open WebUI dials (proxied server-side; use `host.docker.internal` if the UI runs in a container) |
+| `YYAMA_PARAMS`   | auto per family     | Open WebUI sampling baseline (JSON); blank = auto, or e.g. `{"temperature":0.3}` / `{}` for none |
+| `WEBUI_DATA_DIR` | `$YYAMA_CACHE/open-webui` | Open WebUI state dir (db, uploads, secret key) |
+
 llama.cpp (plain aliases):
 
 | variable | default | meaning |
 |---|---|---|
-| `YYAMA_PORT`  | `8080`              | llama.cpp server port / built-in web UI (set `11434` to mimic Ollama's API port) |
 | `YYAMA_CTX`   | per-model default   | `max` = full native window, or an explicit token count |
 | `YYAMA_KV`    | `f16`               | KV-cache type; `q8_0` ~halves KV RAM, ~doubling usable context |
 | `YYAMA_NOMM`  | off (projector on)  | skip the multimodal projector on `gemma`/`mtp` for text-only use (frees RAM) |
@@ -191,11 +243,6 @@ MLX (`mlx-*` aliases):
 
 | variable | default | meaning |
 |---|---|---|
-| `MLX_PORT`       | `8081`              | OpenAI-compatible API port (kept off `8080` so it won't clash) |
-| `WEBUI_PORT`     | `8080`              | Open WebUI port in server mode (same address as the llama.cpp UI) |
-| `MLX_WEBUI`      | `1`                 | `0` = API only, skip launching Open WebUI |
-| `MLX_API_URL`    | `http://localhost:$MLX_PORT/v1` | URL the UI uses to reach the API (use `host.docker.internal` if the UI runs in a container) |
-| `WEBUI_DATA_DIR` | `$YYAMA_CACHE/open-webui` | Open WebUI state dir (db, uploads, secret key) |
 | `MLX_LM`         | `mlx-lm`            | mlx-lm version spec, e.g. `mlx-lm==0.27.1` |
 | `MLX_MAX_TOKENS` | `16384`             | server-side output cap (mlx_lm.server's own default of 512 truncates) |
 

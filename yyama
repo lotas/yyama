@@ -15,7 +15,8 @@
 #   <model>  llama.cpp:  nano | fast | coder | reasoning | gemma | vision | mtp
 #                        (append -max for the 48GB-class quant; reasoning-xl = 80B)
 #            MLX:        mlx-fast | mlx-coder | mlx-reasoning | mlx-xl
-#   [mode]   server (default, web UI at localhost:8080) | cli (terminal chat)
+#   [mode]   server (default; Open WebUI :8080, OpenAI API :8081) | cli (terminal chat)
+#            (YYAMA_WEBUI=0 -> llama's own built-in UI, or MLX API-only)
 #
 # Config (per machine): ~/.config/yyama.conf (override path with $YYAMA_CONFIG).
 #   Precedence: environment variable > config file > built-in default.
@@ -46,20 +47,21 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 : "${LLAMA_CACHE:=$YYAMA_CACHE}"  # llama.cpp side
 : "${HF_HUB_CACHE:=$YYAMA_CACHE}" # MLX / huggingface_hub side
 : "${YYAMA_HOST:=0.0.0.0}"
-: "${YYAMA_PORT:=8080}" # llama.cpp server (built-in web UI)
 : "${THREADS:=8}"
+# Front-end & ports (both backends) ---------------------------------------
+: "${YYAMA_WEBUI:=1}"       # 1 = Open WebUI front-end; 0 = native (llama's own UI / MLX API-only)
+: "${WEBUI_PORT:=8080}"     # Open WebUI port (also llama's native UI port when YYAMA_WEBUI=0)
+: "${YYAMA_API_PORT:=8081}" # backend OpenAI-compatible API port (llama-server / mlx_lm.server)
+: "${YYAMA_API_URL:=http://localhost:$YYAMA_API_PORT/v1}" # URL Open WebUI dials (server-side)
+: "${YYAMA_PARAMS:=}" # Open WebUI sampling defaults (JSON); blank = auto per model family
 # llama.cpp knobs ---------------------------------------------------------
 : "${YYAMA_CTX:=}"   # blank = per-model default; 'max' = full native window
 : "${YYAMA_KV:=}"    # blank = f16 KV cache; e.g. q8_0 to fit larger contexts
 : "${YYAMA_NOMM:=}"  # set to skip the multimodal projector (text-only use)
 : "${YYAMA_DRAFT:=}" # optional draft-model repo for speculative decoding
 # MLX knobs ---------------------------------------------------------------
-: "${MLX_PORT:=8081}"                             # MLX OpenAI-compatible API (won't clash with 8080)
-: "${WEBUI_PORT:=8080}"                           # Open WebUI port for MLX server mode (same as llama UI)
-: "${MLX_WEBUI:=1}"                               # 1 = launch Open WebUI alongside the MLX API; 0 = API only
-: "${MLX_API_URL:=http://localhost:$MLX_PORT/v1}" # URL the UI uses for the API
-: "${MLX_LM:=mlx-lm}"                             # pin with e.g. MLX_LM='mlx-lm==0.27.1' if a model needs it
-: "${MLX_MAX_TOKENS:=16384}"                      # output cap; mlx_lm.server default (512) truncates
+: "${MLX_LM:=mlx-lm}"        # pin with e.g. MLX_LM='mlx-lm==0.27.1' if a model needs it
+: "${MLX_MAX_TOKENS:=16384}" # output cap; mlx_lm.server default (512) truncates
 export LLAMA_CACHE HF_HUB_CACHE
 
 # Optional Hugging Face token for downloads (higher rate limits / faster pulls,
@@ -105,7 +107,7 @@ announce_urls() {
 }
 
 usage() {
-  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -131,11 +133,28 @@ YYAMA_CACHE="${YYAMA_CACHE:-$HOME/.cache/yyama}"
 
 # Server bind address (0.0.0.0 = reachable on the LAN):
 #YYAMA_HOST="${YYAMA_HOST:-0.0.0.0}"
-# llama.cpp server port (its built-in web UI):
-#YYAMA_PORT="${YYAMA_PORT:-8080}"
 
 # CPU threads:
 #THREADS="${THREADS:-8}"
+
+# --- front-end & ports (both backends) -----------------------------------
+# Front-end: 1 = Open WebUI in front of the backend's OpenAI API; 0 = native
+# (llama serves its own built-in UI; MLX is API-only, as it has no UI):
+#YYAMA_WEBUI="${YYAMA_WEBUI:-1}"
+# Open WebUI port (also the port llama's native UI uses when YYAMA_WEBUI=0):
+#WEBUI_PORT="${WEBUI_PORT:-8080}"
+# Backend OpenAI-compatible API port (llama-server / mlx_lm.server):
+#YYAMA_API_PORT="${YYAMA_API_PORT:-8081}"
+# URL Open WebUI uses to reach the API (it proxies server-side, so this stays
+# localhost even for LAN clients). If the UI runs in a container while the
+# backend runs natively, set http://host.docker.internal:<YYAMA_API_PORT>/v1:
+#YYAMA_API_URL="${YYAMA_API_URL:-http://localhost:8081/v1}"
+# Open WebUI state dir (db, uploads, secret key); default $YYAMA_CACHE/open-webui:
+#WEBUI_DATA_DIR="${WEBUI_DATA_DIR:-}"
+# Open WebUI sampling defaults (JSON baseline; per-model UI tweaks still win).
+# Blank = auto per model family (thinking 0.6/0.95, instruct 0.7/0.8, gemma
+# 1.0/0.95). Set to override, e.g. '{"temperature":0.3}', or '{}' for none:
+#YYAMA_PARAMS="${YYAMA_PARAMS:-}"
 
 # --- llama.cpp knobs -----------------------------------------------------
 # Context window: blank = per-model default; 'max' = the model's full native
@@ -155,17 +174,6 @@ YYAMA_CACHE="${YYAMA_CACHE:-$HOME/.cache/yyama}"
 #YYAMA_DRAFT="${YYAMA_DRAFT:-}"
 
 # --- MLX knobs (mlx-* models) --------------------------------------------
-# MLX OpenAI-compatible API port (kept off 8080 so it won't clash):
-#MLX_PORT="${MLX_PORT:-8081}"
-# Open WebUI port for MLX server mode (matches llama.cpp's UI address):
-#WEBUI_PORT="${WEBUI_PORT:-8080}"
-# Launch Open WebUI alongside the MLX API? 1 = yes, 0 = API only:
-#MLX_WEBUI="${MLX_WEBUI:-1}"
-# URL Open WebUI uses to reach the MLX API. If the UI runs in a container while
-# mlx-lm runs natively, set http://host.docker.internal:<MLX_PORT>/v1.
-#MLX_API_URL="${MLX_API_URL:-http://localhost:8081/v1}"
-# Open WebUI state dir (db, uploads, secret key); default $YYAMA_CACHE/open-webui:
-#WEBUI_DATA_DIR="${WEBUI_DATA_DIR:-}"
 # mlx-lm version spec, e.g. mlx-lm==0.27.1 (default: latest):
 #MLX_LM="${MLX_LM:-mlx-lm}"
 # Default output token cap (mlx_lm.server's own default of 512 truncates):
@@ -181,18 +189,19 @@ EOF
   echo "  LLAMA_CACHE    = $LLAMA_CACHE  (GGUF side; derived from YYAMA_CACHE)"
   echo "  HF_HUB_CACHE   = $HF_HUB_CACHE  (MLX side; derived from YYAMA_CACHE)"
   echo "  YYAMA_HOST     = $YYAMA_HOST"
-  echo "  YYAMA_PORT     = $YYAMA_PORT  (llama.cpp server / web UI)"
   echo "  THREADS        = $THREADS"
+  echo "  -- front-end / ports --"
+  echo "  YYAMA_WEBUI    = $YYAMA_WEBUI  (1 = Open WebUI; 0 = native)"
+  echo "  WEBUI_PORT     = $WEBUI_PORT  (Open WebUI / native llama UI)"
+  echo "  YYAMA_API_PORT = $YYAMA_API_PORT  (backend OpenAI API)"
+  echo "  YYAMA_API_URL  = $YYAMA_API_URL"
+  echo "  YYAMA_PARAMS   = ${YYAMA_PARAMS:-(auto per model family)}"
   echo "  -- llama.cpp --"
   echo "  YYAMA_CTX      = ${YYAMA_CTX:-(per-model default)}"
   echo "  YYAMA_KV       = ${YYAMA_KV:-(f16)}"
   echo "  YYAMA_NOMM     = ${YYAMA_NOMM:-(load projector)}"
   echo "  YYAMA_DRAFT    = ${YYAMA_DRAFT:-(none)}"
   echo "  -- MLX --"
-  echo "  MLX_PORT       = $MLX_PORT  (OpenAI API)"
-  echo "  WEBUI_PORT     = $WEBUI_PORT  (Open WebUI)"
-  echo "  MLX_WEBUI      = $MLX_WEBUI"
-  echo "  MLX_API_URL    = $MLX_API_URL"
   echo "  MLX_LM         = $MLX_LM"
   echo "  MLX_MAX_TOKENS = $MLX_MAX_TOKENS"
 }
@@ -254,6 +263,95 @@ list_models() {
   echo
   echo "  NOTE: 'mlx-xl' (44.8GB) leaves little headroom on a 48GB box. If it OOMs, raise the"
   echo "        GPU wired limit:  sudo sysctl iogpu.wired_limit_mb=44000   (resets on reboot)."
+}
+
+# Echo recommended OpenAI sampling defaults (JSON) for $MODEL, by model family,
+# for Open WebUI's DEFAULT_MODEL_PARAMS. Core keys only (temperature, top_p) --
+# universally honored by both backends and the Open WebUI param layer; top_k /
+# min_p are left to manual per-model Advanced Params. This is only a BASELINE:
+# anything you set per-model or per-chat in the UI still wins.
+#   YYAMA_PARAMS, when set, replaces the preset wholesale ('{}' = no defaults).
+sampling_params() {
+  [ -n "$YYAMA_PARAMS" ] && {
+    printf '%s' "$YYAMA_PARAMS"
+    return
+  }
+  case "$MODEL" in
+  # Qwen3 thinking models: temp 0.6 / top_p 0.95 (never greedy -- it loops).
+  nano | nano-max | fast | small | reasoning | qwen36 | qwen | reasoning-max | mlx-reasoning)
+    printf '{"temperature":0.6,"top_p":0.95}' ;;
+  # Qwen instruct / non-thinking (incl. coder): temp 0.7 / top_p 0.8.
+  coder | coder-max | reasoning-xl | qwen-next | mlx-fast | mlx-coder | mlx-xl)
+    printf '{"temperature":0.7,"top_p":0.8}' ;;
+  # Gemma family: temp 1.0 / top_p 0.95 (not the Qwen values).
+  gemma | gemma-max | vision | mtp | mtp-max)
+    printf '{"temperature":1.0,"top_p":0.95}' ;;
+  *)
+    printf '{}' ;; # unknown -> no baseline; let Open WebUI/the backend decide
+  esac
+}
+
+# Launch Open WebUI in the background, pre-pointed at the backend's OpenAI API
+# at $1, and arrange to stop it when the foreground API server later exits.
+# Shared by both backends in server mode when YYAMA_WEBUI=1 -- Open WebUI's
+# config is backend-agnostic, it just needs an OpenAI-compatible endpoint.
+#
+# Open WebUI proxies API calls server-side (its backend dials $1), so the browser
+# never contacts the API directly -- no CORS, and LAN access needs no reverse
+# proxy. ENABLE_OLLAMA_API=False drops the default Ollama connection
+# (localhost:11434) -- with nothing there it reports "server unavailable" and
+# clutters the model list. WEBUI_AUTH=False skips the sign-up screen and
+# ENABLE_PERSISTENT_CONFIG=False makes the env win every run (so the connection
+# always tracks the current API URL). All overridable via env. Open WebUI binds
+# the same YYAMA_HOST as the API, so it's reachable on the LAN.
+#
+# NOTE: the caller MUST run the API server in the FOREGROUND (not exec) so the
+# EXIT trap set here fires and reaps Open WebUI when the server exits (incl.
+# Ctrl-C) -- otherwise the UI lingers as a background zombie.
+launch_webui() {
+  _api_url="$1"
+  command -v uvx >/dev/null 2>&1 || {
+    echo "error: 'uvx' not found on PATH (needed for Open WebUI). Install uv (brew install uv)," >&2
+    echo "       or rerun with YYAMA_WEBUI=0 for the native UI / API-only." >&2
+    exit 127
+  }
+  WEBUI_LOG="${TMPDIR:-/tmp}/yyama-webui.log"
+  # Keep Open WebUI's state (sqlite db, uploads, secret key) in one dir instead
+  # of scattering it in the launch directory. DATA_DIR relocates the db/uploads.
+  WEBUI_DATA_DIR="${WEBUI_DATA_DIR:-$YYAMA_CACHE/open-webui}"
+  mkdir -p "$WEBUI_DATA_DIR"
+  # Without WEBUI_SECRET_KEY in the env, Open WebUI drops a .webui_secret_key file
+  # in the CWD. Persist a generated key under WEBUI_DATA_DIR and pass it via env so
+  # nothing is written where you launched from (and sessions survive restarts).
+  if [ -z "${WEBUI_SECRET_KEY:-}" ]; then
+    KEY_FILE="$WEBUI_DATA_DIR/.webui_secret_key"
+    if [ ! -f "$KEY_FILE" ]; then
+      LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 48 >"$KEY_FILE"
+      chmod 600 "$KEY_FILE" 2>/dev/null
+    fi
+    WEBUI_SECRET_KEY=$(cat "$KEY_FILE")
+  fi
+  # Baseline sampling defaults for the served model (overridable per-model in the
+  # UI). ENABLE_PERSISTENT_CONFIG=False means this env value wins on every run.
+  _params=$(sampling_params)
+  announce_urls "yyama: launching Open WebUI -> " "$WEBUI_PORT"
+  echo "       pointed at the API $_api_url"
+  echo "       sampling defaults: $_params"
+  echo "       (first run is slow while uvx fetches it; logs: $WEBUI_LOG)"
+  OPENAI_API_BASE_URL="$_api_url" \
+    OPENAI_API_KEY="local" \
+    ENABLE_OLLAMA_API="${ENABLE_OLLAMA_API:-False}" \
+    WEBUI_AUTH="${WEBUI_AUTH:-False}" \
+    ENABLE_PERSISTENT_CONFIG="${ENABLE_PERSISTENT_CONFIG:-False}" \
+    DEFAULT_MODEL_PARAMS="$_params" \
+    DATA_DIR="$WEBUI_DATA_DIR" \
+    WEBUI_SECRET_KEY="$WEBUI_SECRET_KEY" \
+    uvx --python 3.11 open-webui serve --host "$YYAMA_HOST" --port "$WEBUI_PORT" \
+    >"$WEBUI_LOG" 2>&1 &
+  WEBUI_PID=$!
+  # Stop Open WebUI and reap it when the API server exits (incl. Ctrl-C), so it
+  # doesn't linger in the background or leave a zombie.
+  trap 'kill "$WEBUI_PID" 2>/dev/null; wait "$WEBUI_PID" 2>/dev/null' EXIT INT TERM
 }
 
 # --- llama.cpp backend ---------------------------------------------------
@@ -350,35 +448,39 @@ run_llama() {
   #   YYAMA_DRAFT=Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF:Q8_0  for the dense coder.
   [ -n "$YYAMA_DRAFT" ] && COMMON="$COMMON --hf-repo-draft $YYAMA_DRAFT"
 
-  # Resolve binary + interactive flags by mode.
-  # Server binds to 0.0.0.0:8080 by default so the other Mac on the LAN can reach it.
-  # Override with YYAMA_HOST / YYAMA_PORT (set YYAMA_HOST=127.0.0.1 for localhost-only).
+  # Terminal chat: llama-cli, hand the TTY straight over.
   if [ "$MODE" = "cli" ]; then
-    BIN="llama-cli"
-    MODE_FLAGS="-cnv"
-  else
-    BIN="llama-server"
-    # --cache-reuse: reuse KV from a previous request when the prompt prefix matches
-    # (via KV shifting). Big win for agent loops that resend a large system prompt.
-    MODE_FLAGS="--host $YYAMA_HOST --port $YYAMA_PORT --cache-reuse 256"
-    announce_urls "yyama: llama.cpp web UI + API -> " "$YYAMA_PORT"
+    command -v llama-cli >/dev/null 2>&1 || {
+      echo "error: 'llama-cli' not found on PATH. Install llama.cpp (e.g. brew install llama.cpp)." >&2
+      exit 127
+    }
+    set -x
+    exec llama-cli -hf "$HF" --ctx-size "$CTX" --threads "$THREADS" $COMMON $EXTRA -cnv "$@"
   fi
 
-  command -v "$BIN" >/dev/null 2>&1 || {
-    echo "error: '$BIN' not found on PATH. Install llama.cpp (e.g. brew install llama.cpp)." >&2
+  # Server modes need llama-server. It binds YYAMA_HOST (0.0.0.0 by default) so
+  # the other Mac on the LAN can reach it; --cache-reuse reuses KV across requests
+  # whose prompt prefix matches (big win for agent loops with a long system prompt).
+  command -v llama-server >/dev/null 2>&1 || {
+    echo "error: 'llama-server' not found on PATH. Install llama.cpp (e.g. brew install llama.cpp)." >&2
     exit 127
   }
+  SERVER_FLAGS="--host $YYAMA_HOST --cache-reuse 256"
 
-  # Remaining args ("$@") are passed straight through to the binary.
-  set -x
-  exec "$BIN" \
-    -hf "$HF" \
-    --ctx-size "$CTX" \
-    --threads "$THREADS" \
-    $COMMON \
-    $EXTRA \
-    $MODE_FLAGS \
-    "$@"
+  if [ "$YYAMA_WEBUI" != "0" ]; then
+    # Open WebUI front-end: serve llama-server headless (--no-webui) on the API
+    # port. Run in the FOREGROUND (not exec) so launch_webui's trap reaps the UI.
+    launch_webui "$YYAMA_API_URL"
+    set -x
+    llama-server -hf "$HF" --ctx-size "$CTX" --threads "$THREADS" \
+      $COMMON $EXTRA $SERVER_FLAGS --port "$YYAMA_API_PORT" --no-webui "$@"
+  else
+    # Native opt-out: llama.cpp's own built-in web UI (+ API) on WEBUI_PORT.
+    announce_urls "yyama: llama.cpp web UI + API -> " "$WEBUI_PORT"
+    set -x
+    exec llama-server -hf "$HF" --ctx-size "$CTX" --threads "$THREADS" \
+      $COMMON $EXTRA $SERVER_FLAGS --port "$WEBUI_PORT" "$@"
+  fi
 }
 
 # --- MLX backend ---------------------------------------------------------
@@ -409,60 +511,21 @@ run_mlx() {
     exec uvx --from "$MLX_LM" mlx_lm.chat --model "$HF" "$@"
   fi
 
-  # server -> OpenAI-compatible HTTP API. mlx_lm.server has no web UI of its own,
-  # so (unless MLX_WEBUI=0) bring up Open WebUI in the background, pre-pointed at
-  # this endpoint, to give the API a full chat UI. ENABLE_OLLAMA_API=False drops
-  # Open WebUI's default Ollama connection (localhost:11434) -- with nothing there
-  # it reports "server unavailable" and clutters the model list. WEBUI_AUTH=False
-  # skips the sign-up screen and ENABLE_PERSISTENT_CONFIG=False makes the env win
-  # every run (so the connection always tracks the current MLX_API_URL) -- override
-  # any of these via env. Both default 0.0.0.0, matching the API, so reachable on LAN.
-  #
-  # NOTE: we deliberately do NOT exec the API server here -- the EXIT trap that
-  # stops Open WebUI only fires while this shell stays alive, so the server runs
-  # in the foreground and the trap cleans up the UI when it exits (incl. Ctrl-C).
-  if [ "$MLX_WEBUI" != "0" ]; then
-    WEBUI_LOG="${TMPDIR:-/tmp}/yyama-mlx-webui.log"
-    # Keep Open WebUI's state (sqlite db, uploads, secret key) in one dir instead
-    # of scattering it in the launch directory. DATA_DIR relocates the db/uploads.
-    WEBUI_DATA_DIR="${WEBUI_DATA_DIR:-$YYAMA_CACHE/open-webui}"
-    mkdir -p "$WEBUI_DATA_DIR"
-    # Without WEBUI_SECRET_KEY in the env, Open WebUI drops a .webui_secret_key file
-    # in the CWD. Persist a generated key under WEBUI_DATA_DIR and pass it via env so
-    # nothing is written where you launched from (and sessions survive restarts).
-    if [ -z "$WEBUI_SECRET_KEY" ]; then
-      KEY_FILE="$WEBUI_DATA_DIR/.webui_secret_key"
-      if [ ! -f "$KEY_FILE" ]; then
-        LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 48 >"$KEY_FILE"
-        chmod 600 "$KEY_FILE" 2>/dev/null
-      fi
-      WEBUI_SECRET_KEY=$(cat "$KEY_FILE")
-    fi
-    announce_urls "yyama: launching Open WebUI -> " "$WEBUI_PORT"
-    echo "       pointed at the MLX API $MLX_API_URL"
-    echo "       (first run is slow while uvx fetches it; logs: $WEBUI_LOG)"
-    OPENAI_API_BASE_URL="$MLX_API_URL" \
-      OPENAI_API_KEY="local" \
-      ENABLE_OLLAMA_API="${ENABLE_OLLAMA_API:-False}" \
-      WEBUI_AUTH="${WEBUI_AUTH:-False}" \
-      ENABLE_PERSISTENT_CONFIG="${ENABLE_PERSISTENT_CONFIG:-False}" \
-      DATA_DIR="$WEBUI_DATA_DIR" \
-      WEBUI_SECRET_KEY="$WEBUI_SECRET_KEY" \
-      uvx --python 3.11 open-webui serve --host "$YYAMA_HOST" --port "$WEBUI_PORT" \
-      >"$WEBUI_LOG" 2>&1 &
-    WEBUI_PID=$!
-    # Stop Open WebUI and reap it when the API server exits (incl. Ctrl-C), so it
-    # doesn't linger in the background or leave a zombie.
-    trap 'kill "$WEBUI_PID" 2>/dev/null; wait "$WEBUI_PID" 2>/dev/null' EXIT INT TERM
-
+  # server -> OpenAI-compatible HTTP API on YYAMA_API_PORT. mlx_lm.server has no
+  # web UI of its own, so unless YYAMA_WEBUI=0 we put Open WebUI in front of it.
+  if [ "$YYAMA_WEBUI" != "0" ]; then
+    # Foreground (not exec) so launch_webui's trap reaps Open WebUI on exit.
+    launch_webui "$YYAMA_API_URL"
     set -x
-    uvx --from "$MLX_LM" mlx_lm.server --model "$HF" --host "$YYAMA_HOST" --port "$MLX_PORT" --max-tokens "$MLX_MAX_TOKENS" "$@"
+    uvx --from "$MLX_LM" mlx_lm.server --model "$HF" --host "$YYAMA_HOST" --port "$YYAMA_API_PORT" --max-tokens "$MLX_MAX_TOKENS" "$@"
   else
+    # API-only (no UI).
+    announce_urls "yyama: MLX OpenAI API -> " "$YYAMA_API_PORT"
     set -x
     exec uvx --from "$MLX_LM" mlx_lm.server \
       --model "$HF" \
       --host "$YYAMA_HOST" \
-      --port "$MLX_PORT" \
+      --port "$YYAMA_API_PORT" \
       --max-tokens "$MLX_MAX_TOKENS" \
       "$@"
   fi
