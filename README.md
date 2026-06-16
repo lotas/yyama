@@ -101,6 +101,13 @@ yyama list      # catalog (includes the MLX section)
 
 By default the UI runs without a sign-in screen (`WEBUI_AUTH=False`) and binds `0.0.0.0` like the API, so it's reachable on the LAN — export `WEBUI_AUTH=True` if you want accounts. To point the same UI at **both** backends (GGUF on `:8080` and MLX on `:8081`), run `MLX_WEBUI=0 yyama mlx-… `, start Open WebUI yourself, and add both `…/v1` URLs as connections.
 
+> **LAN access (no reverse proxy needed).** Binding `0.0.0.0` means the UI answers on **both** `localhost` *and* your Mac's LAN IP at the same time — so on launch `yyama` prints both URLs, e.g.:
+> ```
+> yyama: launching Open WebUI -> http://localhost:8080
+>                                http://192.168.1.42:8080  (LAN)
+> ```
+> Open it from another machine at the LAN URL. You do **not** need to change `MLX_API_URL` for this: Open WebUI proxies API calls *server-side* (its backend on the Mac dials `localhost:8081`), so the browser never contacts the MLX API directly and there's no CORS or hardcoded-`localhost` problem. `MLX_API_URL` only changes for the in-container case below. (Set `YYAMA_HOST=127.0.0.1` to bind localhost-only; the LAN line is then omitted.) The llama.cpp `server` mode prints the same pair for its built-in UI.
+
 > **Running the UI in Docker?** The UI reaches the API at `MLX_API_URL` (default `http://localhost:8081/v1`). When Open WebUI runs in a container (Docker/OrbStack) but `mlx-lm` runs natively, the container's `localhost` is *not* your Mac — so the UI shows *"Server unavailable / unreachable."* Point it at the host instead:
 > ```sh
 > MLX_API_URL=http://host.docker.internal:8081/v1 yyama mlx-reasoning

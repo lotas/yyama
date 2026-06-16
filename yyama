@@ -43,10 +43,10 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 # (GGUF) and MLX both store HuggingFace-style models--org--name/ dirs, so one
 # directory holds everything. LLAMA_CACHE / HF_HUB_CACHE derive from it.
 : "${YYAMA_CACHE:=$HOME/.cache/yyama}"
-: "${LLAMA_CACHE:=$YYAMA_CACHE}"   # llama.cpp side
-: "${HF_HUB_CACHE:=$YYAMA_CACHE}"  # MLX / huggingface_hub side
+: "${LLAMA_CACHE:=$YYAMA_CACHE}"  # llama.cpp side
+: "${HF_HUB_CACHE:=$YYAMA_CACHE}" # MLX / huggingface_hub side
 : "${YYAMA_HOST:=0.0.0.0}"
-: "${YYAMA_PORT:=8080}"            # llama.cpp server (built-in web UI)
+: "${YYAMA_PORT:=8080}" # llama.cpp server (built-in web UI)
 : "${THREADS:=8}"
 # llama.cpp knobs ---------------------------------------------------------
 : "${YYAMA_CTX:=}"   # blank = per-model default; 'max' = full native window
@@ -54,12 +54,12 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 : "${YYAMA_NOMM:=}"  # set to skip the multimodal projector (text-only use)
 : "${YYAMA_DRAFT:=}" # optional draft-model repo for speculative decoding
 # MLX knobs ---------------------------------------------------------------
-: "${MLX_PORT:=8081}"   # MLX OpenAI-compatible API (won't clash with 8080)
-: "${WEBUI_PORT:=8080}" # Open WebUI port for MLX server mode (same as llama UI)
-: "${MLX_WEBUI:=1}"     # 1 = launch Open WebUI alongside the MLX API; 0 = API only
-: "${MLX_API_URL:=http://localhost:$MLX_PORT/v1}"  # URL the UI uses for the API
-: "${MLX_LM:=mlx-lm}"   # pin with e.g. MLX_LM='mlx-lm==0.27.1' if a model needs it
-: "${MLX_MAX_TOKENS:=16384}"  # output cap; mlx_lm.server default (512) truncates
+: "${MLX_PORT:=8081}"                             # MLX OpenAI-compatible API (won't clash with 8080)
+: "${WEBUI_PORT:=8080}"                           # Open WebUI port for MLX server mode (same as llama UI)
+: "${MLX_WEBUI:=1}"                               # 1 = launch Open WebUI alongside the MLX API; 0 = API only
+: "${MLX_API_URL:=http://localhost:$MLX_PORT/v1}" # URL the UI uses for the API
+: "${MLX_LM:=mlx-lm}"                             # pin with e.g. MLX_LM='mlx-lm==0.27.1' if a model needs it
+: "${MLX_MAX_TOKENS:=16384}"                      # output cap; mlx_lm.server default (512) truncates
 export LLAMA_CACHE HF_HUB_CACHE
 
 # Optional Hugging Face token for downloads (higher rate limits / faster pulls,
@@ -70,6 +70,39 @@ export LLAMA_CACHE HF_HUB_CACHE
 # Flags applied to every llama.cpp model: full Metal offload, flash attention,
 # lock weights in RAM, and native (jinja) chat-template parsing.
 COMMON="-ngl 99 --flash-attn on --mlock --jinja"
+
+# Best-effort LAN IPv4 of this Mac, for printing a reachable URL alongside
+# localhost. Tries the interface backing the default route, then common Wi-Fi /
+# Ethernet fallbacks. Prints nothing (returns 1) if none is found -- macOS-only
+# tools, so on other systems it just yields the localhost URL.
+lan_ip() {
+  for _if in "$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')" en0 en1 en2; do
+    [ -n "$_if" ] || continue
+    _ip=$(ipconfig getifaddr "$_if" 2>/dev/null) || continue
+    [ -n "$_ip" ] && { printf '%s' "$_ip"; return 0; }
+  done
+  return 1
+}
+
+# Announce where a server is reachable: "$1" is the line prefix (e.g.
+# "yyama: Open WebUI -> "), $2 the port. Always prints the localhost URL; adds
+# the LAN URL (aligned under the first) unless YYAMA_HOST is localhost-only --
+# binding 0.0.0.0 serves both at once, so no reverse proxy is needed.
+announce_urls() {
+  _label="$1"
+  _port="$2"
+  printf '%shttp://localhost:%s\n' "$_label" "$_port"
+  case "$YYAMA_HOST" in
+  127.0.0.1 | localhost) ;; # localhost-only bind: nothing to reach on the LAN
+  *)
+    _lan=$(lan_ip) || _lan=""
+    if [ -n "$_lan" ]; then
+      _pad=$(printf '%*s' "${#_label}" '')
+      printf '%shttp://%s:%s  (LAN)\n' "$_pad" "$_lan" "$_port"
+    fi
+    ;;
+  esac
+}
 
 usage() {
   sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
@@ -195,29 +228,29 @@ list_models() {
   echo "llama.cpp (GGUF)   16GB: + fits  ~ tight  x needs 48GB"
   echo "                   'native' = full trained context; run it with  YYAMA_CTX=max"
   echo
-  row_gguf "*Qwen3.5-4B-UD-Q5_K_XL*.gguf"        "nano           Qwen3.5-4B           UD-Q5_K_XL   3.25GB +   native 256K (1M YaRN)    tiny tool-caller, thinking + tool calling"
-  row_gguf "*Qwen3.5-4B-Q8_0*.gguf"              "nano-max       Qwen3.5-4B           Q8_0         4.48GB +   native 256K (1M YaRN)    tiny tool-caller, near-lossless"
-  row_gguf "*Qwen3-8B-UD-Q5_K_XL*.gguf"          "fast           Qwen3-8B             UD-Q5_K_XL   5.9GB  +   native 32K (128K YaRN)   snappy general model, thinking + tool calling"
-  row_gguf "*Coder-14B-Instruct-Q5_K_M*.gguf"    "coder          Qwen2.5-Coder-14B    Q5_K_M      10.5GB  +   native 32K (128K YaRN)   fast coding & logic driver"
-  row_gguf "*Coder-14B-Instruct-Q8_0*.gguf"      "coder-max      Qwen2.5-Coder-14B    Q8_0        15.7GB  x   native 32K (128K YaRN)   near-lossless coding"
-  row_gguf "*Qwen3.6-35B-A3B-UD-Q2_K_XL*.gguf"   "reasoning      Qwen3.6-35B-A3B MoE  UD-Q2_K_XL  12.3GB  ~   native 256K (1M YaRN)    frontier reasoning, 16GB-squeezed"
-  row_gguf "*Qwen3.6-35B-A3B-UD-Q4_K_M*.gguf"    "reasoning-max  Qwen3.6-35B-A3B MoE  UD-Q4_K_M   22.1GB  x   native 256K (1M YaRN)    frontier reasoning, full quality"
+  row_gguf "*Qwen3.5-4B-UD-Q5_K_XL*.gguf" "nano           Qwen3.5-4B           UD-Q5_K_XL   3.25GB +   native 256K (1M YaRN)    tiny tool-caller, thinking + tool calling"
+  row_gguf "*Qwen3.5-4B-Q8_0*.gguf" "nano-max       Qwen3.5-4B           Q8_0         4.48GB +   native 256K (1M YaRN)    tiny tool-caller, near-lossless"
+  row_gguf "*Qwen3-8B-UD-Q5_K_XL*.gguf" "fast           Qwen3-8B             UD-Q5_K_XL   5.9GB  +   native 32K (128K YaRN)   snappy general model, thinking + tool calling"
+  row_gguf "*Coder-14B-Instruct-Q5_K_M*.gguf" "coder          Qwen2.5-Coder-14B    Q5_K_M      10.5GB  +   native 32K (128K YaRN)   fast coding & logic driver"
+  row_gguf "*Coder-14B-Instruct-Q8_0*.gguf" "coder-max      Qwen2.5-Coder-14B    Q8_0        15.7GB  x   native 32K (128K YaRN)   near-lossless coding"
+  row_gguf "*Qwen3.6-35B-A3B-UD-Q2_K_XL*.gguf" "reasoning      Qwen3.6-35B-A3B MoE  UD-Q2_K_XL  12.3GB  ~   native 256K (1M YaRN)    frontier reasoning, 16GB-squeezed"
+  row_gguf "*Qwen3.6-35B-A3B-UD-Q4_K_M*.gguf" "reasoning-max  Qwen3.6-35B-A3B MoE  UD-Q4_K_M   22.1GB  x   native 256K (1M YaRN)    frontier reasoning, full quality"
   row_gguf "*Qwen3-Next-80B-A3B*UD-Q3_K_XL*.gguf" "reasoning-xl   Qwen3-Next-80B-A3B   UD-Q3_K_XL  35.6GB  x   native 256K              80B MoE, 3B active -- biggest that fits 48GB"
-  row_gguf "*gemma-4-12b-it-UD-Q4_K_XL*.gguf"    "gemma          gemma-4-12b-it       UD-Q4_K_XL   7.4GB  +   native 256K              balanced multimodal all-rounder"
-  row_gguf "*gemma-4-12b-it-UD-Q8_K_XL*.gguf"    "gemma-max      gemma-4-12b-it       UD-Q8_K_XL  ~13GB   ~   native 256K              multimodal, near-lossless"
-  row_gguf "*gemma-4-E4B-it-UD-Q4_K_XL*.gguf"    "vision         gemma-4-E4B-it       UD-Q4_K_XL  ~5.1GB  +   native 128K              tiny multimodal + tool calling (image/audio in)"
-  row_gguf "*gemma-4-12b-it-UD-Q4_K_XL*.gguf"    "mtp            gemma-4-12b + MTP    UD-Q4_K_XL  ~7.9GB  +   native 256K              MTP speculative-decoding speed test"
-  row_gguf "*gemma-4-12b-it-UD-Q8_K_XL*.gguf"    "mtp-max        gemma-4-12b + MTP    UD-Q8_K_XL  ~13.5GB ~   native 256K              MTP speed, near-lossless target"
+  row_gguf "*gemma-4-12b-it-UD-Q4_K_XL*.gguf" "gemma          gemma-4-12b-it       UD-Q4_K_XL   7.4GB  +   native 256K              balanced multimodal all-rounder"
+  row_gguf "*gemma-4-12b-it-UD-Q8_K_XL*.gguf" "gemma-max      gemma-4-12b-it       UD-Q8_K_XL  ~13GB   ~   native 256K              multimodal, near-lossless"
+  row_gguf "*gemma-4-E4B-it-UD-Q4_K_XL*.gguf" "vision         gemma-4-E4B-it       UD-Q4_K_XL  ~5.1GB  +   native 128K              tiny multimodal + tool calling (image/audio in)"
+  row_gguf "*gemma-4-12b-it-UD-Q4_K_XL*.gguf" "mtp            gemma-4-12b + MTP    UD-Q4_K_XL  ~7.9GB  +   native 256K              MTP speculative-decoding speed test"
+  row_gguf "*gemma-4-12b-it-UD-Q8_K_XL*.gguf" "mtp-max        gemma-4-12b + MTP    UD-Q8_K_XL  ~13.5GB ~   native 256K              MTP speed, near-lossless target"
   echo
   echo "  Defaults are 16GB-safe. For the full window:  YYAMA_CTX=max yyama <model>"
   echo "  On 16GB pair it with  YYAMA_KV=q8_0  so the larger KV cache still fits."
   echo
   echo "MLX  (mlx-lm via uvx; sizes/speed are for an M4 Pro 48GB)"
   echo
-  row_mlx mlx-fast      "mlx-community/Qwen3-4B-Instruct-2507-4bit"      "~2.4GB"  "snappy non-thinking instruct -- answers directly (good for chat UIs)"
-  row_mlx mlx-coder     "mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit" "~17.2GB" "30B MoE coder, 3B active -- fast, non-thinking; agentic coding & tools"
-  row_mlx mlx-reasoning "mlx-community/Qwen3.6-35B-A3B-4bit"             "~20.4GB" "frontier 35B MoE reasoner (MLX twin of 'reasoning-max')"
-  row_mlx mlx-xl        "mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit" "~44.8GB" "80B MoE, 3B active -- smartest; TIGHT on 48GB (see note)"
+  row_mlx mlx-fast "mlx-community/Qwen3-4B-Instruct-2507-4bit" "~2.4GB" "snappy non-thinking instruct -- answers directly (good for chat UIs)"
+  row_mlx mlx-coder "mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit" "~17.2GB" "30B MoE coder, 3B active -- fast, non-thinking; agentic coding & tools"
+  row_mlx mlx-reasoning "mlx-community/Qwen3.6-35B-A3B-4bit" "~20.4GB" "frontier 35B MoE reasoner (MLX twin of 'reasoning-max')"
+  row_mlx mlx-xl "mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit" "~44.8GB" "80B MoE, 3B active -- smartest; TIGHT on 48GB (see note)"
   echo
   echo "  NOTE: 'mlx-xl' (44.8GB) leaves little headroom on a 48GB box. If it OOMs, raise the"
   echo "        GPU wired limit:  sudo sysctl iogpu.wired_limit_mb=44000   (resets on reboot)."
@@ -235,45 +268,58 @@ run_llama() {
   case "$MODEL" in
   nano)
     HF="unsloth/Qwen3.5-4B-GGUF:UD-Q5_K_XL"
-    CTX=16384 ;;
+    CTX=16384
+    ;;
   nano-max)
     HF="unsloth/Qwen3.5-4B-GGUF:Q8_0"
-    CTX=16384 ;;
+    CTX=16384
+    ;;
   fast | small)
     HF="unsloth/Qwen3-8B-GGUF:UD-Q5_K_XL"
-    CTX=16384 ;;
+    CTX=16384
+    ;;
   coder)
     HF="Qwen/Qwen2.5-Coder-14B-Instruct-GGUF:Q5_K_M"
-    CTX=16384 ;;
+    CTX=16384
+    ;;
   coder-max)
     HF="Qwen/Qwen2.5-Coder-14B-Instruct-GGUF:Q8_0"
-    CTX=16384 ;;
+    CTX=16384
+    ;;
   reasoning | qwen36 | qwen)
     HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL"
-    CTX=8192 ;;
+    CTX=8192
+    ;;
   reasoning-max)
     HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"
-    CTX=8192 ;;
+    CTX=8192
+    ;;
   reasoning-xl | qwen-next)
     HF="unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF:UD-Q3_K_XL"
-    CTX=8192 ;;
+    CTX=8192
+    ;;
   gemma)
     HF="unsloth/gemma-4-12b-it-GGUF:UD-Q4_K_XL"
-    CTX=8192 ;;
+    CTX=8192
+    ;;
   gemma-max)
     HF="unsloth/gemma-4-12b-it-GGUF:UD-Q8_K_XL"
-    CTX=8192 ;;
+    CTX=8192
+    ;;
   vision)
     HF="unsloth/gemma-4-E4B-it-GGUF:UD-Q4_K_XL"
-    CTX=8192 ;;
+    CTX=8192
+    ;;
   mtp)
     HF="unsloth/gemma-4-12b-it-GGUF:UD-Q4_K_XL"
     CTX=8192
-    EXTRA="$MTP" ;;
+    EXTRA="$MTP"
+    ;;
   mtp-max)
     HF="unsloth/gemma-4-12b-it-GGUF:UD-Q8_K_XL"
     CTX=8192
-    EXTRA="$MTP" ;;
+    EXTRA="$MTP"
+    ;;
   *)
     echo "error: unknown model '$MODEL'" >&2
     echo >&2
@@ -286,9 +332,9 @@ run_llama() {
   # model's full trained window (n_ctx_train) straight from the GGUF -- so it stays
   # correct as models change, without hard-coding token counts here.
   case "$YYAMA_CTX" in
-  "") ;;                  # unset: keep the 16GB-safe per-model default
+  "") ;; # unset: keep the 16GB-safe per-model default
   max | full) CTX=0 ;;
-  *) CTX="$YYAMA_CTX" ;;  # explicit token count
+  *) CTX="$YYAMA_CTX" ;; # explicit token count
   esac
 
   # Optional KV-cache quantization (YYAMA_KV, e.g. q8_0) so large contexts fit in
@@ -315,6 +361,7 @@ run_llama() {
     # --cache-reuse: reuse KV from a previous request when the prompt prefix matches
     # (via KV shifting). Big win for agent loops that resend a large system prompt.
     MODE_FLAGS="--host $YYAMA_HOST --port $YYAMA_PORT --cache-reuse 256"
+    announce_urls "yyama: llama.cpp web UI + API -> " "$YYAMA_PORT"
   fi
 
   command -v "$BIN" >/dev/null 2>&1 || {
@@ -338,10 +385,10 @@ run_llama() {
 run_mlx() {
   # Resolve mlx-<alias> -> HuggingFace repo.
   case "$MODEL" in
-  mlx-fast)            HF="mlx-community/Qwen3-4B-Instruct-2507-4bit" ;;
-  mlx-coder)           HF="mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit" ;;
-  mlx-reasoning)       HF="mlx-community/Qwen3.6-35B-A3B-4bit" ;;
-  mlx-xl)              HF="mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit" ;;
+  mlx-fast) HF="mlx-community/Qwen3-4B-Instruct-2507-4bit" ;;
+  mlx-coder) HF="mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit" ;;
+  mlx-reasoning) HF="mlx-community/Qwen3.6-35B-A3B-4bit" ;;
+  mlx-xl) HF="mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit" ;;
   *)
     echo "error: unknown model '$MODEL'" >&2
     echo >&2
@@ -391,16 +438,16 @@ run_mlx() {
       fi
       WEBUI_SECRET_KEY=$(cat "$KEY_FILE")
     fi
-    echo "yyama: launching Open WebUI -> http://localhost:$WEBUI_PORT"
+    announce_urls "yyama: launching Open WebUI -> " "$WEBUI_PORT"
     echo "       pointed at the MLX API $MLX_API_URL"
     echo "       (first run is slow while uvx fetches it; logs: $WEBUI_LOG)"
     OPENAI_API_BASE_URL="$MLX_API_URL" \
-    OPENAI_API_KEY="local" \
-    ENABLE_OLLAMA_API="${ENABLE_OLLAMA_API:-False}" \
-    WEBUI_AUTH="${WEBUI_AUTH:-False}" \
-    ENABLE_PERSISTENT_CONFIG="${ENABLE_PERSISTENT_CONFIG:-False}" \
-    DATA_DIR="$WEBUI_DATA_DIR" \
-    WEBUI_SECRET_KEY="$WEBUI_SECRET_KEY" \
+      OPENAI_API_KEY="local" \
+      ENABLE_OLLAMA_API="${ENABLE_OLLAMA_API:-False}" \
+      WEBUI_AUTH="${WEBUI_AUTH:-False}" \
+      ENABLE_PERSISTENT_CONFIG="${ENABLE_PERSISTENT_CONFIG:-False}" \
+      DATA_DIR="$WEBUI_DATA_DIR" \
+      WEBUI_SECRET_KEY="$WEBUI_SECRET_KEY" \
       uvx --python 3.11 open-webui serve --host "$YYAMA_HOST" --port "$WEBUI_PORT" \
       >"$WEBUI_LOG" 2>&1 &
     WEBUI_PID=$!
