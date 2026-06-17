@@ -91,13 +91,29 @@ These dense coders are 48 GB-class. On a 16 GB box there isn't a great *dedicate
 > the slightly slower decode of a higher quant. `coder-max` (`Q6_K`) exists for this — what
 > you optimize is task-completion time, not tokens/sec.
 
-Defaults use a conservative 8–16K context so they're safe on 16 GB. Run any model at
-its full trained window with `YYAMA_CTX=max`; on the mini pair it with `YYAMA_KV=q8_0`
-so the larger KV cache still fits.
+Defaults use a conservative 8–16K context so they're safe on 16 GB. The agentic
+tool-callers (`coder`, `coder-max`, `reasoning-max`) default to **16K**, not 8K:
+unreliable tool calls — hallucinated or truncated JSON — are the single most common
+local-model complaint, and a window that the system prompt + tool schemas + a couple of
+turns overflow is a prime cause. The 16 GB-squeezed `reasoning` (Q2) stays at 8K so it
+still fits; bump it with `YYAMA_CTX=16384 YYAMA_KV=q8_0` if you have the headroom. Run
+any model at its full trained window with `YYAMA_CTX=max` (on the mini pair it with
+`YYAMA_KV=q8_0` so the larger KV cache still fits).
+
+> **Sizing it on your hardware.** [llmcheck.net/benchmarks](https://llmcheck.net/benchmarks)
+> compares tok/s across Mac/GPU configs and model sizes — a quick reality check for "what
+> will this alias actually do on my box" before committing a download.
 
 > **MTP note:** the `mtp` aliases are experimental. On Apple Silicon the multi-token-
 > prediction speedup is marginal and can occasionally garble markup in agent UIs — use
 > `gemma` for everyday work and reach for `mtp` only to benchmark.
+
+> **Watch: DiffusionGemma.** A diffusion LLM (`diffusiongemma-26B-A4B-it`, same Gemma-4
+> MoE family) is reported to decode *much* faster for single-user, low-concurrency
+> inference — exactly yyama's case — by generating in parallel rather than one token at a
+> time. Not added yet: it's bleeding-edge (Candle-only port so far; no `llama.cpp`/`mlx-lm`
+> support) and quality drops off on harder benchmarks vs an equal-size autoregressive model.
+> One to revisit once mainline runtimes support it.
 
 ## Web UI
 
@@ -260,6 +276,10 @@ Two things matter far more than tokens/sec for getting usable agent runs:
 - **Give it web search.** A web-search/-fetch tool (e.g. an Exa or Perplexity MCP) is the single
   biggest quality multiplier for a local model — it closes the knowledge gap that the smaller
   weights leave open.
+- **Give tool-callers enough context.** Agent runs front-load a big system prompt and tool
+  schemas before any real work; an 8K window overflows within a turn or two and the model
+  starts hallucinating or truncating tool-call JSON. The agentic aliases default to 16K for
+  this reason — raise it further (`YYAMA_CTX=…`) on a roomy box rather than starving the agent.
 - **Send a repetition penalty in each request.** The MLX server can't take one as a launch flag,
   so a harness hitting the API directly should include `repetition_penalty: 1.1` and
   `repetition_context_size: 256` in every request — otherwise long generations (big HTML files,

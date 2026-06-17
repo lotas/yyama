@@ -429,24 +429,31 @@ run_llama() {
     # same-era 35B-A3B MoE on coding (a MoE's quality tracks ~sqrt(total*active)
     # params, so 35B-A3B ~= a ~19B dense), at the cost of speed. 48GB-class.
     HF="unsloth/Qwen3.6-27B-GGUF:UD-Q4_K_XL"
-    CTX=8192
+    # 16K, not 8K: agentic tool use is the #1 reliability complaint with local
+    # models (hallucinated/truncated JSON tool calls), and a too-small window is a
+    # prime cause -- the system prompt + tool schemas + a few turns blow past 8K
+    # fast. This model is 48GB-class anyway, so the extra KV is affordable.
+    CTX=16384
     EXTRA="$THINK"
     ;;
   coder-max)
     # Q6_K: don't run a coder below ~Q6 if you can help it -- the loops and botched
     # edit calls a low quant causes cost more wall-clock than the slower decode.
     HF="unsloth/Qwen3.6-27B-GGUF:Q6_K"
-    CTX=8192
+    CTX=16384 # see 'coder': 16K for reliable agentic tool calls
     EXTRA="$THINK"
     ;;
   reasoning | qwen36 | qwen)
     HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL"
+    # stays 8K (unlike coder/reasoning-max): this is the 16GB-squeezed quant, and
+    # 16K of KV would push it over. Use 'reasoning-max' on a 48GB box for agentic
+    # tool work, or YYAMA_CTX=16384 (+ YYAMA_KV=q8_0) if you have the headroom.
     CTX=8192
     EXTRA="$THINK"
     ;;
   reasoning-max)
     HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"
-    CTX=8192
+    CTX=16384 # full-quality 35B (48GB-class); 16K for reliable agentic tool calls
     EXTRA="$THINK"
     ;;
   reasoning-xl | qwen-next)
