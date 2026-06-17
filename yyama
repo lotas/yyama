@@ -10,7 +10,7 @@
 #   yyama <model> [mode] [extra backend args...]
 #   yyama list               (catalog + which models are cached)
 #   yyama config             (create / show the config file)
-#   yyama connect pi         (print pi provider config for the local server)
+#   yyama connect pi         (add all local models to pi's models.json; --print to preview)
 #   yyama                    (prints help)
 #
 #   <model>  llama.cpp:  nano | fast | coder | reasoning | gemma | vision | mtp
@@ -31,7 +31,7 @@
 #   yyama mlx-coder                 # 30B MoE coder via MLX + Open WebUI
 #   yyama mlx-xl cli                # 80B MoE via MLX, terminal chat (~45GB free)
 #   YYAMA_CTX=max YYAMA_KV=q8_0 yyama gemma   # full native context, KV-quantized
-#   yyama connect pi                # wire the pi coding agent to the running server
+#   yyama connect pi                # register every local model with the pi coding agent
 
 set -e
 
@@ -618,47 +618,132 @@ run_mlx() {
 }
 
 # --- connect: wire a coding CLI to the local server ----------------------
-# Print ready-to-paste provider config pointing a coding CLI at this server.
-# Only 'pi' is built so far; it speaks OpenAI-compatible natively, so this is
-# print-only (no proxy). claude/codex/opencode are specced but not yet built
-# (docs/specs/2026-06-15-yyama-connect-design.md).
+# Write (or --print) a pi provider pointing at this server. Only 'pi' is built
+# so far; it speaks OpenAI-compatible natively, so this is config-only (no
+# proxy). claude/codex/opencode are specced but not yet built (docs/specs/
+# 2026-06-15-yyama-connect-design.md). Needs jq for the merge into models.json.
 connect_usage() {
-  echo "usage: yyama connect pi [--url <base>] [--model <id>]" >&2
+  echo "usage: yyama connect pi [--print] [--url <base>] [--model <id>]" >&2
   exit "${1:-2}"
 }
 
-# pi reads ~/.pi/agent/models.json; the model must be declared in models[], so
-# the model id fills both the block and the 'provider/model' run line.
-connect_pi() {
-  cat <<EOF
-Add this provider to ~/.pi/agent/models.json:
-
-{
-  "providers": {
-    "yyama": {
-      "baseUrl": "$1",
-      "api": "openai-completions",
-      "apiKey": "local",
-      "models": [{ "id": "$2" }]
-    }
-  }
+# Single source of truth for connect: every yyama alias and the HF repo id the
+# server serves it under. The repo is the wire `id` pi must send -- it matters
+# because mlx_lm.server routes each request by its `model` field and tries to
+# LOAD an unknown id as a HuggingFace repo (a 404), so a placeholder like 'local'
+# fails on MLX. (llama.cpp ignores the field, so any id returns its one loaded
+# model.) mtp/mtp-max are omitted: they serve the same GGUF as gemma/gemma-max
+# and differ only by a launch-time flag (MTP speculative decoding) pi can't set
+# per request. One "alias repo" pair per line (single space; no spaces within).
+yyama_catalog() {
+  cat <<'EOF'
+nano unsloth/Qwen3.5-4B-GGUF:UD-Q5_K_XL
+nano-max unsloth/Qwen3.5-4B-GGUF:Q8_0
+fast unsloth/Qwen3-8B-GGUF:UD-Q5_K_XL
+coder unsloth/Qwen3.6-27B-GGUF:UD-Q4_K_XL
+coder-max unsloth/Qwen3.6-27B-GGUF:Q6_K
+reasoning unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL
+reasoning-max unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M
+reasoning-xl unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF:UD-Q3_K_XL
+gemma unsloth/gemma-4-12b-it-GGUF:UD-Q4_K_XL
+gemma-max unsloth/gemma-4-12b-it-GGUF:UD-Q8_K_XL
+gemma-pro unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL
+vision unsloth/gemma-4-E4B-it-GGUF:UD-Q4_K_XL
+mlx-fast mlx-community/Qwen3-4B-Instruct-2507-4bit
+mlx-coder mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit
+mlx-reasoning mlx-community/Qwen3.6-35B-A3B-4bit
+mlx-reasoning-max mlx-community/Qwen3.6-35B-A3B-6bit
+mlx-xl mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit
+EOF
 }
 
-Run:  pi --model yyama/$2
-EOF
+# Repo id -> yyama alias, for naming an explicit --model <repo>. Empty if the
+# repo isn't in the catalog (caller then uses the id as the name).
+yyama_alias_for_repo() {
+  yyama_catalog | awk -v r="$1" '$2==r {print $1; exit}'
+}
+
+# Build the pi provider object (JSON, via jq) for base URL $1. With no model id
+# ($2 empty) it lists the whole catalog; with one, a single entry named from the
+# catalog when known. pi uses `name` for --model matching and `id` as the wire
+# value, so each entry carries both.
+connect_pi_provider() {
+  if [ -n "$2" ]; then
+    _name=$(yyama_alias_for_repo "$2")
+    [ -n "$_name" ] || _name="$2"
+    printf '%s %s\n' "$_name" "$2"
+  else
+    yyama_catalog
+  fi | jq -R -s --arg url "$1" '
+    split("\n") | map(select(length > 0) | split(" ")) |
+    { baseUrl: $url, api: "openai-completions", apiKey: "local",
+      models: map({ id: .[1], name: .[0] }) }'
+}
+
+# Write the yyama provider into ~/.pi/agent/models.json (merging, so other
+# providers survive; a .bak is kept), or print the whole block with --print.
+connect_pi() {
+  _url="$1"
+  _model="$2"
+  _print="$3"
+  _cfg="$HOME/.pi/agent/models.json"
+
+  command -v jq >/dev/null 2>&1 || {
+    echo "connect: jq is required (e.g. brew install jq)." >&2
+    exit 127
+  }
+  _provider=$(connect_pi_provider "$_url" "$_model") && [ -n "$_provider" ] || {
+    echo "connect: failed to build provider config." >&2
+    exit 1
+  }
+
+  if [ "$_print" = 1 ]; then
+    printf '%s' "$_provider" | jq '{ providers: { yyama: . } }'
+    return 0
+  fi
+
+  if [ -f "$_cfg" ]; then
+    cp "$_cfg" "$_cfg.bak"
+    _tmp="$_cfg.tmp.$$"
+    if jq --argjson p "$_provider" '.providers.yyama = $p' "$_cfg" >"$_tmp"; then
+      mv "$_tmp" "$_cfg"
+    else
+      rm -f "$_tmp"
+      echo "connect: failed to update $_cfg (original left intact; backup at $_cfg.bak)." >&2
+      exit 1
+    fi
+    echo "Updated provider 'yyama' in $_cfg (backup: $_cfg.bak)."
+  else
+    mkdir -p "$(dirname "$_cfg")"
+    printf '%s' "$_provider" | jq '{ providers: { yyama: . } }' >"$_cfg" || {
+      echo "connect: failed to write $_cfg." >&2
+      exit 1
+    }
+    echo "Wrote $_cfg."
+  fi
+
+  _count=$(printf '%s' "$_provider" | jq '.models | length')
+  echo "Defined $_count model(s) under provider 'yyama'. Select one with:"
+  echo "  pi --model yyama/<name>     (e.g. yyama/mlx-reasoning, yyama/coder)"
+  echo "  or run 'pi' and switch with /model"
+  echo "Note: only models your running backend serves will respond -- MLX loads"
+  echo "them on demand (downloading if uncached); llama.cpp serves the one model"
+  echo "you launched (and can't switch from pi -- relaunch yyama for a different one)."
 }
 
 do_connect() {
   [ $# -gt 0 ] || connect_usage
   _tool="$1"
   shift
-  # pi runs inside a container, so it reaches the host-bound server via
-  # host.docker.internal, not localhost (same hop Open WebUI takes in Docker).
-  # Use --url http://localhost:$YYAMA_API_PORT/v1 for a host-native client.
+  # pi runs inside a container, so the baseUrl reaches the host-bound server via
+  # host.docker.internal (the same hop Open WebUI takes in Docker). --url
+  # overrides -- use http://localhost:$YYAMA_API_PORT/v1 for a host-native client.
   _url="http://host.docker.internal:$YYAMA_API_PORT/v1"
-  _model="local"
+  _model=""
+  _print=0
   while [ $# -gt 0 ]; do
     case "$1" in
+    --print) _print=1; shift ;;
     --url) [ $# -ge 2 ] || connect_usage; _url="$2"; shift 2 ;;
     --model) [ $# -ge 2 ] || connect_usage; _model="$2"; shift 2 ;;
     *) echo "connect: unknown option '$1'" >&2; connect_usage ;;
@@ -666,7 +751,7 @@ do_connect() {
   done
 
   case "$_tool" in
-  pi) connect_pi "$_url" "$_model" ;;
+  pi) connect_pi "$_url" "$_model" "$_print" ;;
   claude | codex | opencode)
     echo "connect: '$_tool' is specced but not yet implemented; only 'pi' is available." >&2
     connect_usage ;;

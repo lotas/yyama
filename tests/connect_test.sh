@@ -1,43 +1,56 @@
 #!/bin/sh
-# Snapshot test for `yyama connect pi` (the only connect target built so far).
-# Pure-string output, deterministic given --url/--model, per the connect spec's
-# testing section. Run: ./tests/connect_test.sh
+# Tests for `yyama connect pi`. Uses --print for output assertions and a temp
+# HOME for the write/merge path, so the real ~/.pi/agent/models.json is never
+# touched. Needs jq (as the command itself does). Run: ./tests/connect_test.sh
 set -eu
 
 YYAMA="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/yyama"
-# Ignore any user config so output is deterministic regardless of the host.
-export YYAMA_CONFIG=/dev/null
-unset YYAMA_API_URL YYAMA_API_PORT 2>/dev/null || true
+export YYAMA_CONFIG=/dev/null      # ignore host config so output is deterministic
+unset YYAMA_API_URL 2>/dev/null || true
 
+command -v jq >/dev/null 2>&1 || { echo "SKIP: jq not installed"; exit 0; }
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
-# 1. Default url + model.
-got=$("$YYAMA" connect pi)
-expected='Add this provider to ~/.pi/agent/models.json:
+CATALOG_N=$("$YYAMA" connect pi --print | jq '.providers.yyama.models | length')
 
-{
-  "providers": {
-    "yyama": {
-      "baseUrl": "http://host.docker.internal:8081/v1",
-      "api": "openai-completions",
-      "apiKey": "local",
-      "models": [{ "id": "local" }]
-    }
-  }
-}
+# 1. --print emits the full catalog as valid JSON with the expected shape.
+js=$(YYAMA_API_PORT=8081 "$YYAMA" connect pi --print)
+printf '%s' "$js" | jq -e '.providers.yyama.baseUrl == "http://host.docker.internal:8081/v1"' >/dev/null || fail "default baseUrl wrong"
+printf '%s' "$js" | jq -e '.providers.yyama.api == "openai-completions"' >/dev/null || fail "api wrong"
+printf '%s' "$js" | jq -e '.providers.yyama.apiKey == "local"' >/dev/null || fail "apiKey wrong"
+[ "$CATALOG_N" -ge 17 ] || fail "expected the full catalog (>=17 models), got $CATALOG_N"
+# id = repo path, name = yyama alias, for a known model.
+printf '%s' "$js" | jq -e '.providers.yyama.models[] | select(.name=="mlx-reasoning") | .id == "mlx-community/Qwen3.6-35B-A3B-4bit"' >/dev/null || fail "mlx-reasoning id/name wrong"
+# mtp/mtp-max are intentionally excluded.
+printf '%s' "$js" | jq -e 'any(.providers.yyama.models[]; .name=="mtp") | not' >/dev/null || fail "mtp should be excluded"
 
-Run:  pi --model yyama/local'
-[ "$got" = "$expected" ] || { printf '%s\n' "$got" >&2; fail "default output mismatch"; }
+# 2. --model limits output to a single entry, named from the catalog.
+js=$("$YYAMA" connect pi --print --model mlx-community/Qwen3.6-35B-A3B-4bit)
+printf '%s' "$js" | jq -e '.providers.yyama.models | length == 1' >/dev/null || fail "--model should yield one entry"
+printf '%s' "$js" | jq -e '.providers.yyama.models[0].name == "mlx-reasoning"' >/dev/null || fail "--model name not from catalog"
 
-# 2. --url and --model overrides flow into the block and the run line.
-got=$("$YYAMA" connect pi --url http://host.docker.internal:8081/v1 --model mlx-reasoning)
-case "$got" in *'"baseUrl": "http://host.docker.internal:8081/v1"'*) ;; *) fail "--url not honored" ;; esac
-case "$got" in *'"id": "mlx-reasoning"'*) ;; *) fail "--model not honored in models[]" ;; esac
-case "$got" in *'pi --model yyama/mlx-reasoning'*) ;; *) fail "--model not honored in run line" ;; esac
+# 3. --url overrides the baseUrl.
+"$YYAMA" connect pi --print --url http://localhost:9999/v1 | jq -e '.providers.yyama.baseUrl == "http://localhost:9999/v1"' >/dev/null || fail "--url not honored"
 
-# 3. Unknown tool, not-yet-built tools, and missing tool all exit non-zero.
-if "$YYAMA" connect bogus    >/dev/null 2>&1; then fail "unknown tool should exit non-zero"; fi
-if "$YYAMA" connect claude   >/dev/null 2>&1; then fail "unbuilt tool should exit non-zero"; fi
-if "$YYAMA" connect          >/dev/null 2>&1; then fail "missing tool should exit non-zero"; fi
+# 4. Write path: fresh HOME -> file created with the full catalog.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+HOME="$tmp" "$YYAMA" connect pi >/dev/null
+cfg="$tmp/.pi/agent/models.json"
+[ -f "$cfg" ] || fail "models.json not created"
+[ "$(jq '.providers.yyama.models | length' "$cfg")" = "$CATALOG_N" ] || fail "written catalog incomplete"
 
-echo "PASS: connect pi"
+# 5. Merge preserves an existing unrelated provider and writes a .bak.
+mkdir -p "$tmp/.pi/agent"
+printf '{ "providers": { "openai": { "apiKey": "sk-x" } } }\n' > "$cfg"
+HOME="$tmp" "$YYAMA" connect pi >/dev/null
+jq -e '.providers.openai.apiKey == "sk-x"' "$cfg" >/dev/null || fail "merge dropped existing provider"
+jq -e '.providers.yyama.models | length >= 17' "$cfg" >/dev/null || fail "merge did not add yyama"
+[ -f "$cfg.bak" ] || fail "no .bak backup written"
+
+# 6. Unknown tool, not-yet-built tools, and missing tool all exit non-zero.
+if "$YYAMA" connect bogus --print >/dev/null 2>&1; then fail "unknown tool should exit non-zero"; fi
+if "$YYAMA" connect codex --print >/dev/null 2>&1; then fail "unbuilt tool should exit non-zero"; fi
+if "$YYAMA" connect                >/dev/null 2>&1; then fail "missing tool should exit non-zero"; fi
+
+echo "PASS: connect pi ($CATALOG_N models in catalog)"
