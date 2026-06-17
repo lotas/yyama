@@ -10,6 +10,7 @@
 #   yyama <model> [mode] [extra backend args...]
 #   yyama list               (catalog + which models are cached)
 #   yyama config             (create / show the config file)
+#   yyama connect pi         (print pi provider config for the local server)
 #   yyama                    (prints help)
 #
 #   <model>  llama.cpp:  nano | fast | coder | reasoning | gemma | vision | mtp
@@ -30,6 +31,7 @@
 #   yyama mlx-coder                 # 30B MoE coder via MLX + Open WebUI
 #   yyama mlx-xl cli                # 80B MoE via MLX, terminal chat (~45GB free)
 #   YYAMA_CTX=max YYAMA_KV=q8_0 yyama gemma   # full native context, KV-quantized
+#   yyama connect pi                # wire the pi coding agent to the running server
 
 set -e
 
@@ -111,7 +113,7 @@ announce_urls() {
 }
 
 usage() {
-  sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -615,6 +617,63 @@ run_mlx() {
   fi
 }
 
+# --- connect: wire a coding CLI to the local server ----------------------
+# Print ready-to-paste provider config pointing a coding CLI at this server.
+# Only 'pi' is built so far; it speaks OpenAI-compatible natively, so this is
+# print-only (no proxy). claude/codex/opencode are specced but not yet built
+# (docs/specs/2026-06-15-yyama-connect-design.md).
+connect_usage() {
+  echo "usage: yyama connect pi [--url <base>] [--model <id>]" >&2
+  exit "${1:-2}"
+}
+
+# pi reads ~/.pi/agent/models.json; the model must be declared in models[], so
+# the model id fills both the block and the 'provider/model' run line.
+connect_pi() {
+  cat <<EOF
+Add this provider to ~/.pi/agent/models.json:
+
+{
+  "providers": {
+    "yyama": {
+      "baseUrl": "$1",
+      "api": "openai-completions",
+      "apiKey": "local",
+      "models": [{ "id": "$2" }]
+    }
+  }
+}
+
+Run:  pi --model yyama/$2
+EOF
+}
+
+do_connect() {
+  [ $# -gt 0 ] || connect_usage
+  _tool="$1"
+  shift
+  # pi runs inside a container, so it reaches the host-bound server via
+  # host.docker.internal, not localhost (same hop Open WebUI takes in Docker).
+  # Use --url http://localhost:$YYAMA_API_PORT/v1 for a host-native client.
+  _url="http://host.docker.internal:$YYAMA_API_PORT/v1"
+  _model="local"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --url) [ $# -ge 2 ] || connect_usage; _url="$2"; shift 2 ;;
+    --model) [ $# -ge 2 ] || connect_usage; _model="$2"; shift 2 ;;
+    *) echo "connect: unknown option '$1'" >&2; connect_usage ;;
+    esac
+  done
+
+  case "$_tool" in
+  pi) connect_pi "$_url" "$_model" ;;
+  claude | codex | opencode)
+    echo "connect: '$_tool' is specced but not yet implemented; only 'pi' is available." >&2
+    connect_usage ;;
+  *) echo "connect: unknown tool '$_tool'" >&2; connect_usage ;;
+  esac
+}
+
 # --- Dispatch ------------------------------------------------------------
 [ $# -eq 0 ] && usage 0
 case "$1" in
@@ -624,6 +683,11 @@ list | -l | --list)
   ;;
 config | --config)
   edit_config
+  exit 0
+  ;;
+connect)
+  shift
+  do_connect "$@"
   exit 0
   ;;
 -h | --help) usage 0 ;;
