@@ -1,7 +1,8 @@
 #!/bin/sh
-# Minimal launcher for local models on Apple Silicon. One command, two backends:
-#   * llama.cpp (GGUF, Metal)         -- the default aliases below
-#   * MLX (mlx-lm via uvx)            -- aliases prefixed 'mlx-'
+# Minimal launcher for local models -- Apple Silicon (Metal / MLX) and Linux +
+# NVIDIA (CUDA). One command, two backends:
+#   * llama.cpp (GGUF; Metal on macOS, CUDA on Linux)  -- the default aliases below
+#   * MLX (mlx-lm via uvx; Apple Silicon only)          -- aliases prefixed 'mlx-'
 # The 'mlx-' prefix is the only routing signal: 'yyama coder' runs the llama.cpp
 # coder; 'yyama mlx-coder' runs the MLX one. Both backends share one config file
 # and one model cache.
@@ -13,10 +14,11 @@
 #   yyama connect pi         (add all local models to pi's models.json; --print to preview)
 #   yyama                    (prints help)
 #
-#   <model>  llama.cpp:  nano | fast | coder | reasoning | gemma | vision | mtp
+#   <model>  llama.cpp:  nano | fast | coder | qwen38 | reasoning | gemma | vision | mtp
 #                        (append -max for the 48GB-class quant; reasoning-xl = 80B;
-#                         coder = Qwen3.6-27B dense; gemma-pro = QAT MoE)
-#            MLX:        mlx-fast | mlx-coder | mlx-reasoning | mlx-xl
+#                         coder = Qwen3.6-27B dense; qwen38 = Qwen3.8-27B dense
+#                         (-lite = its 12-16GB cut); gemma-pro = QAT MoE; gemma-xl = 31B)
+#            MLX:        mlx-fast | mlx-coder | mlx-reasoning | mlx-xl   (macOS only)
 #                        (mlx-reasoning-max = 6-bit, near-lossless)
 #   [mode]   server (default; Open WebUI :8080, OpenAI API :8081) | cli (terminal chat)
 #            (YYAMA_WEBUI=0 -> llama's own built-in UI, or MLX API-only)
@@ -26,12 +28,19 @@
 #   Run 'yyama config' to write a starter file and see the active settings.
 #
 # Examples:
-#   yyama coder                     # serve the 16GB-safe coder model + web UI
-#   yyama reasoning-max cli         # full-quality 35B MoE, terminal chat (48GB)
+#   yyama coder                     # Qwen3.6-27B dense coder + web UI (48GB)
+#   yyama reasoning-max cli         # full-quality 35B MoE, terminal chat (48GB / 12GB GPU+RAM)
+#   yyama qwen38                    # Qwen3.8-27B: vision + reasoning_effort dial
 #   yyama mlx-coder                 # 30B MoE coder via MLX + Open WebUI
 #   yyama mlx-xl cli                # 80B MoE via MLX, terminal chat (~45GB free)
 #   YYAMA_CTX=max YYAMA_KV=q8_0 yyama gemma   # full native context, KV-quantized
+#   YYAMA_EFFORT=medium yyama qwen38          # dial Qwen3.8's thinking down
 #   yyama connect pi                # register every local model with the pi coding agent
+#
+# Linux + NVIDIA: install llama.cpp with  curl -LsSf https://llama.app/install.sh | sh
+#   (the unified 'llama' binary -- 'llama serve' is llama-server). A model larger
+#   than VRAM is split VRAM+RAM by llama.cpp's --fit automatically; MoE models
+#   (reasoning-max, gemma-pro, reasoning-xl) stay fast that way, dense ones slow down.
 
 set -e
 
@@ -52,6 +61,10 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 : "${HF_HUB_CACHE:=$YYAMA_CACHE}" # MLX / huggingface_hub side
 : "${YYAMA_HOST:=0.0.0.0}"
 : "${THREADS:=8}"
+# Platform: Darwin (Apple Silicon: Metal + MLX) or Linux (CUDA). Only the
+# offload defaults, the LAN-IP lookup and the MLX guard depend on it. Override
+# exists for tests.
+: "${YYAMA_OS:=$(uname -s)}"
 # Front-end & ports (both backends) ---------------------------------------
 : "${YYAMA_WEBUI:=1}"       # 1 = Open WebUI front-end; 0 = native (llama's own UI / MLX API-only)
 : "${WEBUI_PORT:=8080}"     # Open WebUI port (also llama's native UI port when YYAMA_WEBUI=0)
@@ -62,8 +75,12 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 : "${YYAMA_CTX:=}"   # blank = per-model default; 'max' = full native window
 : "${YYAMA_KV:=}"    # V-cache quant: blank = f16; e.g. q8_0 to fit larger contexts (K stays f16)
 : "${YYAMA_KV_K:=}"  # K-cache quant: blank = f16; quantizing K can break tool-call JSON / loop
-: "${YYAMA_NOMM:=}"  # set to skip the multimodal projector (text-only use)
+: "${YYAMA_NOMM:=}"  # set to skip the multimodal projector (text-only; also re-enables --cache-reuse)
 : "${YYAMA_DRAFT:=}" # optional draft-model repo for speculative decoding
+: "${YYAMA_NGL:=}"     # GPU layers: blank = platform default (macOS all; Linux auto-fit)
+: "${YYAMA_CPU_MOE:=}" # MoE experts kept in RAM: blank = --fit decides; N layers; 'all'
+: "${YYAMA_EFFORT:=}"  # Qwen3.8 reasoning_effort: none|low|medium|high|xhigh (blank = model default)
+: "${YYAMA_CUDA_GRAPHS:=}" # Linux: blank/0 = CUDA graphs OFF (crash workaround, see below); 1 = on
 # MLX knobs ---------------------------------------------------------------
 : "${MLX_LM:=mlx-lm}"        # pin with e.g. MLX_LM='mlx-lm==0.27.1' if a model needs it
 : "${MLX_MAX_TOKENS:=16384}" # output cap; mlx_lm.server default (512) truncates
@@ -75,21 +92,87 @@ export LLAMA_CACHE HF_HUB_CACHE
 # file if you've logged in -- this just lets you set it via env/config too.
 [ -n "${HF_TOKEN:-}" ] && export HF_TOKEN
 
-# Flags applied to every llama.cpp model: full Metal offload, flash attention,
-# lock weights in RAM, and native (jinja) chat-template parsing.
-COMMON="-ngl 99 --flash-attn on --mlock --jinja"
+# Flags applied to every llama.cpp model: flash attention and native (jinja)
+# chat-template parsing everywhere. GPU offload differs by platform:
+#   macOS  -ngl 99 (unified memory: everything on the GPU) + --mlock (pin the
+#          weights so macOS doesn't page the model out under memory pressure).
+#   Linux  no -ngl at all: llama.cpp's defaults, '-ngl auto' + '--fit on', measure
+#          the free VRAM and split the model VRAM+RAM by themselves -- and for a
+#          MoE they park the experts in RAM first (--n-cpu-moe), which is what
+#          keeps a 22GB 35B-A3B fast on a 12GB card. No --mlock: on Linux it
+#          needs a raised memlock ulimit, and the weights that matter for speed
+#          live in VRAM anyway.
+# YYAMA_NGL pins the layer count on either platform; YYAMA_CPU_MOE ('all' or N)
+# forces the experts into RAM instead of leaving it to --fit.
+COMMON="--flash-attn on --jinja"
+case "$YYAMA_OS" in
+Darwin) COMMON="-ngl ${YYAMA_NGL:-99} --mlock $COMMON" ;;
+*)
+  [ -n "$YYAMA_NGL" ] && COMMON="-ngl $YYAMA_NGL $COMMON"
+  # CUDA graphs off by default on Linux. The llama.app builds (b10679 at the time
+  # of writing) crash on the second chat turn and again on exit with
+  # "cublasCreate_v2: the resource allocation failed" even with VRAM to spare:
+  # their multi-stream graph optimization creates a cuBLAS handle lazily on a
+  # non-zero stream (curr_stream_no) during graph capture. GGML_CUDA_GRAPH_OPT=0
+  # fixes the turn but not the exit; disabling graphs fixes both, at a modest
+  # decode-speed cost (largest on small models). Set YYAMA_CUDA_GRAPHS=1 to
+  # re-enable once a fixed build lands. ggml only checks that the variable is
+  # SET (any value, even empty), so it's exported only when graphs are off.
+  [ "$YYAMA_CUDA_GRAPHS" = 1 ] || export GGML_CUDA_DISABLE_GRAPHS=1
+  ;;
+esac
+case "$YYAMA_CPU_MOE" in
+"") ;;
+all) COMMON="$COMMON --cpu-moe" ;;
+*) COMMON="$COMMON --n-cpu-moe $YYAMA_CPU_MOE" ;;
+esac
 
-# Best-effort LAN IPv4 of this Mac, for printing a reachable URL alongside
-# localhost. Tries the interface backing the default route, then common Wi-Fi /
-# Ethernet fallbacks. Prints nothing (returns 1) if none is found -- macOS-only
-# tools, so on other systems it just yields the localhost URL.
+# Best-effort LAN IPv4 of this machine, for printing a reachable URL alongside
+# localhost. macOS: the interface backing the default route, then common Wi-Fi /
+# Ethernet fallbacks. Linux: the source address of the default route, then the
+# first address hostname(1) knows. Prints nothing (returns 1) if none is found,
+# in which case only the localhost URL is shown.
 lan_ip() {
-  for _if in "$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')" en0 en1 en2; do
-    [ -n "$_if" ] || continue
-    _ip=$(ipconfig getifaddr "$_if" 2>/dev/null) || continue
+  case "$YYAMA_OS" in
+  Darwin)
+    for _if in "$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')" en0 en1 en2; do
+      [ -n "$_if" ] || continue
+      _ip=$(ipconfig getifaddr "$_if" 2>/dev/null) || continue
+      [ -n "$_ip" ] && { printf '%s' "$_ip"; return 0; }
+    done
+    ;;
+  *)
+    _ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')
+    [ -n "$_ip" ] || _ip=$(hostname -I 2>/dev/null | awk '{print $1}')
     [ -n "$_ip" ] && { printf '%s' "$_ip"; return 0; }
-  done
+    ;;
+  esac
   return 1
+}
+
+# Resolve the llama.cpp tool for $1 (server | cli). Two packagings exist: the
+# classic split binaries (llama-server / llama-cli -- brew, distro packages,
+# source builds) and the unified 'llama' binary from the official installer
+# (https://llama.app; 'llama serve' == llama-server, 'llama cli' == llama-cli).
+# Prints the command words; the caller expands them unquoted. Exits 127 with a
+# platform-appropriate install hint if neither is on PATH.
+llama_cmd() {
+  case "$1" in
+  server) _split=llama-server; _sub=serve ;;
+  cli) _split=llama-cli; _sub=cli ;;
+  esac
+  if command -v "$_split" >/dev/null 2>&1; then
+    printf '%s' "$_split"
+  elif command -v llama >/dev/null 2>&1; then
+    printf 'llama %s' "$_sub"
+  else
+    echo "error: neither '$_split' nor 'llama' found on PATH. Install llama.cpp:" >&2
+    case "$YYAMA_OS" in
+    Darwin) echo "       brew install llama.cpp" >&2 ;;
+    *) echo "       curl -LsSf https://llama.app/install.sh | sh    (auto-detects CUDA / ROCm / Vulkan)" >&2 ;;
+    esac
+    exit 127
+  fi
 }
 
 # Announce where a server is reachable: "$1" is the line prefix (e.g.
@@ -113,7 +196,7 @@ announce_urls() {
 }
 
 usage() {
-  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -182,6 +265,25 @@ YYAMA_CACHE="${YYAMA_CACHE:-$HOME/.cache/yyama}"
 # to pair with a dense model, e.g. unsloth/Qwen3-0.6B-GGUF:Q8_0 for the coder:
 #YYAMA_DRAFT="${YYAMA_DRAFT:-}"
 
+# --- GPU offload (llama.cpp; matters on a discrete GPU) -------------------
+# GPU layers. Blank = platform default: macOS offloads everything (-ngl 99);
+# Linux passes nothing so llama.cpp's '-ngl auto' + '--fit on' measure free VRAM
+# and split the model VRAM+RAM on their own. Set a number to pin it:
+#YYAMA_NGL="${YYAMA_NGL:-}"
+# MoE experts kept in RAM (attention stays on the GPU): blank = let --fit decide;
+# N = the first N layers' experts; 'all' = every expert. On a 12GB card with 64GB
+# RAM, 'all' is the safe manual setting for the 35B-A3B / 26B-A4B / 80B-A3B MoEs:
+#YYAMA_CPU_MOE="${YYAMA_CPU_MOE:-}"
+
+# Qwen3.8 reasoning effort (qwen38 aliases): none | low | medium | high | xhigh.
+# Blank = the model's default (xhigh -- it thinks long; medium suits agent loops):
+#YYAMA_EFFORT="${YYAMA_EFFORT:-}"
+
+# Linux only: CUDA graphs. Blank = OFF (exports GGML_CUDA_DISABLE_GRAPHS=1) because
+# the llama.app builds crash on the 2nd chat turn / on exit with them on
+# (cublasCreate_v2 "resource allocation failed"). Set 1 to re-enable on a fixed build:
+#YYAMA_CUDA_GRAPHS="${YYAMA_CUDA_GRAPHS:-}"
+
 # --- MLX knobs (mlx-* models) --------------------------------------------
 # mlx-lm version spec, e.g. mlx-lm==0.27.1 (default: latest):
 #MLX_LM="${MLX_LM:-mlx-lm}"
@@ -199,6 +301,7 @@ EOF
   fi
   echo
   echo "active settings:"
+  echo "  YYAMA_OS       = $YYAMA_OS  (llama.cpp: $(command -v llama-server || command -v llama || echo '(not found)'))"
   echo "  YYAMA_CACHE    = $YYAMA_CACHE"
   echo "  LLAMA_CACHE    = $LLAMA_CACHE  (GGUF side; derived from YYAMA_CACHE)"
   echo "  HF_HUB_CACHE   = $HF_HUB_CACHE  (MLX side; derived from YYAMA_CACHE)"
@@ -216,6 +319,10 @@ EOF
   echo "  YYAMA_KV_K     = ${YYAMA_KV_K:-(f16)}  (key cache; quantize with care)"
   echo "  YYAMA_NOMM     = ${YYAMA_NOMM:-(load projector)}"
   echo "  YYAMA_DRAFT    = ${YYAMA_DRAFT:-(none)}"
+  echo "  YYAMA_NGL      = ${YYAMA_NGL:-(platform default: macOS all, Linux auto-fit)}"
+  echo "  YYAMA_CPU_MOE  = ${YYAMA_CPU_MOE:-(auto via --fit)}"
+  echo "  YYAMA_EFFORT   = ${YYAMA_EFFORT:-(model default)}  (qwen38 reasoning_effort)"
+  [ "$YYAMA_OS" = Darwin ] || echo "  YYAMA_CUDA_GRAPHS = ${YYAMA_CUDA_GRAPHS:-(off: GGML_CUDA_DISABLE_GRAPHS=1, crash workaround)}"
   echo "  -- MLX --"
   echo "  MLX_LM         = $MLX_LM"
   echo "  MLX_MAX_TOKENS = $MLX_MAX_TOKENS"
@@ -242,36 +349,81 @@ mark_mlx() {
   esac
 }
 
-# llama.cpp catalog row: $1 = cache glob, $2 = the descriptive columns.
-row_gguf() { printf "  %s %s\n" "$(mark_gguf "$1")" "$2"; }
+# Fit verdict for the box we're on, in words. $1 = 16GB-Mac code (+ fits,
+# ~ tight, x needs the 48GB Mac); $2 = 12GB-GPU + 64GB-RAM code (v = whole model
+# in VRAM, m = MoE split VRAM+RAM -- experts in RAM, still fast; d = dense split,
+# slow). macOS shows the Mac column, anything else the GPU one.
+fit_word() {
+  if [ "$YYAMA_OS" = Darwin ]; then
+    case "$1" in
+    +) printf 'fits' ;;
+    '~') printf 'tight' ;;
+    *) printf 'needs 48GB' ;;
+    esac
+  else
+    case "$2" in
+    v) printf 'in VRAM' ;;
+    m) printf 'split, fast (MoE)' ;;
+    *) printf 'split, slow (dense)' ;;
+    esac
+  fi
+}
+
+# llama.cpp catalog row: $1 cache glob, $2 alias, $3 model, $4 quant, $5 size,
+# $6 Mac fit code, $7 GPU fit code, $8 native context, $9 notes.
+row_gguf() {
+  printf "  %s %-14s %-20s %-11s %8s  %-20s %-22s %s\n" \
+    "$(mark_gguf "$1")" "$2" "$3" "$4" "$5" "$(fit_word "$6" "$7")" "$8" "$9"
+}
 # MLX catalog row: $1 alias, $2 repo, $3 size, $4 description.
 row_mlx() { printf "  %s %-17s %-46s %-8s %s\n" "$(mark_mlx "$2")" "$1" "$2" "$3" "$4"; }
 
 list_models() {
   echo "Available models   ('*' = cached in $YYAMA_CACHE)"
   echo
-  echo "llama.cpp (GGUF)   16GB: + fits  ~ tight  x needs 48GB"
-  echo "                   'native' = full trained context; run it with  YYAMA_CTX=max"
+  if [ "$YYAMA_OS" = Darwin ]; then
+    _box="16GB Mac"
+    echo "llama.cpp (GGUF)   fit = on a 16GB Mac: fits / tight / needs the 48GB Mac"
+  else
+    _box="12GB GPU + RAM"
+    echo "llama.cpp (GGUF)   fit = on a 12GB GPU + 64GB RAM: in VRAM (fast) / split VRAM+RAM by"
+    echo "                   llama.cpp's --fit (a MoE stays fast, a dense model gets slow)"
+  fi
+  echo "                   context = full trained window; run it with  YYAMA_CTX=max"
   echo
-  row_gguf "*Qwen3.5-4B-UD-Q5_K_XL*.gguf" "nano           Qwen3.5-4B           UD-Q5_K_XL   3.25GB +   native 256K (1M YaRN)    tiny tool-caller, thinking + tool calling"
-  row_gguf "*Qwen3.5-4B-Q8_0*.gguf" "nano-max       Qwen3.5-4B           Q8_0         4.48GB +   native 256K (1M YaRN)    tiny tool-caller, near-lossless"
-  row_gguf "*Qwen3-8B-UD-Q5_K_XL*.gguf" "fast           Qwen3-8B             UD-Q5_K_XL   5.9GB  +   native 32K (128K YaRN)   snappy general model, thinking + tool calling"
-  row_gguf "*Qwen3.6-27B-UD-Q4_K_XL*.gguf" "coder          Qwen3.6-27B dense    UD-Q4_K_XL  ~16.5GB x   native 256K (1M YaRN)    dense coder (thinking) -- best local coder"
-  row_gguf "*Qwen3.6-27B-Q6_K*.gguf" "coder-max      Qwen3.6-27B dense    Q6_K        ~22GB   x   native 256K (1M YaRN)    dense coder at quality quant (>=Q6)"
-  row_gguf "*Qwen3.6-35B-A3B-UD-Q2_K_XL*.gguf" "reasoning      Qwen3.6-35B-A3B MoE  UD-Q2_K_XL  12.3GB  ~   native 256K (1M YaRN)    frontier reasoning, 16GB-squeezed"
-  row_gguf "*Qwen3.6-35B-A3B-UD-Q4_K_M*.gguf" "reasoning-max  Qwen3.6-35B-A3B MoE  UD-Q4_K_M   22.1GB  x   native 256K (1M YaRN)    frontier reasoning, full quality"
-  row_gguf "*Qwen3-Next-80B-A3B*UD-Q3_K_XL*.gguf" "reasoning-xl   Qwen3-Next-80B-A3B   UD-Q3_K_XL  35.6GB  x   native 256K              80B MoE, 3B active -- biggest that fits 48GB"
-  row_gguf "*gemma-4-12b-it-UD-Q4_K_XL*.gguf" "gemma          gemma-4-12b-it       UD-Q4_K_XL   7.4GB  +   native 256K              balanced multimodal all-rounder"
-  row_gguf "*gemma-4-12b-it-UD-Q8_K_XL*.gguf" "gemma-max      gemma-4-12b-it       UD-Q8_K_XL  ~13GB   ~   native 256K              multimodal, near-lossless"
-  row_gguf "*gemma-4-26B-A4B-it-qat*UD-Q4_K_XL*.gguf" "gemma-pro      gemma-4-26B-A4B QAT  UD-Q4_K_XL  ~17GB   x   native 256K              QAT MoE -- docs/summarize/translate/review"
-  row_gguf "*gemma-4-E4B-it-UD-Q4_K_XL*.gguf" "vision         gemma-4-E4B-it       UD-Q4_K_XL  ~5.1GB  +   native 128K              tiny multimodal + tool calling (image/audio in)"
-  row_gguf "*gemma-4-12b-it-UD-Q4_K_XL*.gguf" "mtp            gemma-4-12b + MTP    UD-Q4_K_XL  ~7.9GB  +   native 256K              MTP speculative-decoding speed test"
-  row_gguf "*gemma-4-12b-it-UD-Q8_K_XL*.gguf" "mtp-max        gemma-4-12b + MTP    UD-Q8_K_XL  ~13.5GB ~   native 256K              MTP speed, near-lossless target"
+  printf "    %-14s %-20s %-11s %8s  %-20s %-22s %s\n" alias model quant size "$_box" context notes
+  printf "    %-14s %-20s %-11s %8s  %-20s %-22s %s\n" ----- ----- ----- ---- "--------------" ------- -----
+  row_gguf "*Qwen3.5-4B-UD-Q5_K_XL*.gguf" nano "Qwen3.5-4B" UD-Q5_K_XL 3.25GB + v "256K (1M YaRN)" "tiny tool-caller, thinking + tool calling"
+  row_gguf "*Qwen3.5-4B-Q8_0*.gguf" nano-max "Qwen3.5-4B" Q8_0 4.48GB + v "256K (1M YaRN)" "tiny tool-caller, near-lossless"
+  row_gguf "*Qwen3-8B-UD-Q5_K_XL*.gguf" fast "Qwen3-8B" UD-Q5_K_XL 5.9GB + v "32K (128K YaRN)" "snappy general model, thinking + tool calling"
+  row_gguf "*Qwen3.6-27B-UD-Q4_K_XL*.gguf" coder "Qwen3.6-27B dense" UD-Q4_K_XL ~16.5GB x d "256K (1M YaRN)" "dense coder (thinking) -- best local coder"
+  row_gguf "*Qwen3.6-27B-Q6_K*.gguf" coder-max "Qwen3.6-27B dense" Q6_K ~22GB x d "256K (1M YaRN)" "dense coder at quality quant (>=Q6)"
+  row_gguf "*Qwen3.8-27B-UD-Q3_K_XL*.gguf" qwen38-lite "Qwen3.8-27B dense" UD-Q3_K_XL 13.1GB '~' d "256K (1M YaRN)" "Qwen3.8 small-box cut: only a few GB spill on 12GB"
+  row_gguf "*Qwen3.8-27B-UD-Q4_K_XL*.gguf" qwen38 "Qwen3.8-27B dense" UD-Q4_K_XL 17.6GB x d "256K (1M YaRN)" "coder successor: vision + reasoning_effort dial"
+  row_gguf "*Qwen3.8-27B-UD-Q6_K_XL*.gguf" qwen38-max "Qwen3.8-27B dense" UD-Q6_K_XL 25.3GB x d "256K (1M YaRN)" "Qwen3.8 at near-lossless quant (48GB)"
+  row_gguf "*Qwen3.6-35B-A3B-UD-Q2_K_XL*.gguf" reasoning "Qwen3.6-35B-A3B MoE" UD-Q2_K_XL 12.3GB '~' m "256K (1M YaRN)" "frontier reasoning, 16GB-squeezed"
+  row_gguf "*Qwen3.6-35B-A3B-UD-Q4_K_M*.gguf" reasoning-max "Qwen3.6-35B-A3B MoE" UD-Q4_K_M 22.1GB x m "256K (1M YaRN)" "frontier reasoning, full quality"
+  row_gguf "*Qwen3-Next-80B-A3B*UD-Q3_K_XL*.gguf" reasoning-xl "Qwen3-Next-80B-A3B" UD-Q3_K_XL 35.6GB x m "256K" "80B MoE, 3B active -- biggest that fits 48GB / 64GB RAM"
+  row_gguf "*gemma-4-12b-it-UD-Q4_K_XL*.gguf" gemma "gemma-4-12b-it" UD-Q4_K_XL 7.4GB + v "256K" "balanced multimodal all-rounder"
+  row_gguf "*gemma-4-12b-it-UD-Q8_K_XL*.gguf" gemma-max "gemma-4-12b-it" UD-Q8_K_XL 13.6GB '~' d "256K" "multimodal, near-lossless"
+  row_gguf "*gemma-4-26B-A4B-it-qat*UD-Q4_K_XL*.gguf" gemma-pro "gemma-4-26B-A4B QAT" UD-Q4_K_XL 14.2GB x m "256K" "QAT MoE -- docs/summarize/translate/review"
+  row_gguf "*gemma-4-31B-it-UD-Q4_K_XL*.gguf" gemma-xl "gemma-4-31B-it" UD-Q4_K_XL 18.8GB x d "256K" "biggest Gemma 4: dense, max quality, vision"
+  row_gguf "*gemma-4-E4B-it-UD-Q4_K_XL*.gguf" vision "gemma-4-E4B-it" UD-Q4_K_XL ~5.1GB + v "128K" "tiny multimodal + tool calling (image/audio in)"
+  row_gguf "*gemma-4-12b-it-UD-Q4_K_XL*.gguf" mtp "gemma-4-12b + MTP" UD-Q4_K_XL ~7.9GB + v "256K" "MTP speculative-decoding speed test"
+  row_gguf "*gemma-4-12b-it-UD-Q8_K_XL*.gguf" mtp-max "gemma-4-12b + MTP" UD-Q8_K_XL ~13.5GB '~' d "256K" "MTP speed, near-lossless target"
   echo
-  echo "  Defaults are 16GB-safe. For the full window:  YYAMA_CTX=max yyama <model>"
-  echo "  On 16GB pair it with  YYAMA_KV=q8_0  so the larger KV cache still fits."
-  echo
-  echo "MLX  (mlx-lm via uvx; sizes/speed are for an M4 Pro 48GB)"
+  if [ "$YYAMA_OS" = Darwin ]; then
+    echo "  Defaults are 16GB-safe. For the full window:  YYAMA_CTX=max yyama <model>"
+    echo "  On 16GB pair it with  YYAMA_KV=q8_0  so the larger KV cache still fits."
+    echo
+    echo "MLX  (mlx-lm via uvx; sizes/speed are for an M4 Pro 48GB)"
+  else
+    echo "  Sweet spot on a 12GB card: the MoE rows (reasoning-max, gemma-pro, reasoning-xl) --"
+    echo "  experts live in RAM, attention on the GPU. Dense 'split' rows run, but slowly."
+    echo "  If --fit guesses wrong on a MoE:  YYAMA_CPU_MOE=all yyama <model>"
+    echo
+    echo "MLX  (Apple Silicon only -- these aliases won't run on $YYAMA_OS)"
+  fi
   echo
   row_mlx mlx-fast "mlx-community/Qwen3-4B-Instruct-2507-4bit" "~2.4GB" "snappy non-thinking instruct -- answers directly (good for chat UIs)"
   row_mlx mlx-coder "mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit" "~17.2GB" "30B MoE coder, 3B active -- fast, non-thinking; agentic coding & tools"
@@ -305,11 +457,15 @@ sampling_params() {
   # coder/coder-max are Qwen3.6-27B dense with thinking, so they get this preset.
   nano | nano-max | fast | small | reasoning | qwen36 | qwen | reasoning-max | coder | coder-max | mlx-reasoning | mlx-reasoning-max)
     printf '{"temperature":0.6,"top_p":0.95,"top_k":20,"repetition_penalty":1.1,"repetition_context_size":256}' ;;
+  # Qwen3.8 thinking: Qwen's recommendation moved up to temp 1.0 / top_p 0.95
+  # (top_k 20, min_p 0) for this generation -- not the 0.6 of Qwen3/3.6.
+  qwen38 | qwen38-lite | qwen38-max)
+    printf '{"temperature":1.0,"top_p":0.95,"top_k":20,"repetition_penalty":1.1,"repetition_context_size":256}' ;;
   # Qwen instruct / non-thinking: temp 0.7 / top_p 0.8.
   reasoning-xl | qwen-next | mlx-fast | mlx-coder | mlx-xl)
     printf '{"temperature":0.7,"top_p":0.8,"top_k":20,"repetition_penalty":1.1,"repetition_context_size":256}' ;;
   # Gemma family: temp 1.0 / top_p 0.95, top_k 64 (not the Qwen values).
-  gemma | gemma-max | gemma-pro | vision | mtp | mtp-max)
+  gemma | gemma-max | gemma-pro | gemma-xl | vision | mtp | mtp-max)
     printf '{"temperature":1.0,"top_p":0.95,"top_k":64,"repetition_penalty":1.1,"repetition_context_size":256}' ;;
   *)
     printf '{}' ;; # unknown -> no baseline; let Open WebUI/the backend decide
@@ -376,6 +532,9 @@ launch_webui() {
   fi
   # Baseline sampling defaults for the served model (overridable per-model in the
   # UI). ENABLE_PERSISTENT_CONFIG=False means this env value wins on every run.
+  # Open WebUI needs Python 3.11; distro uv builds (Fedora/Nobara) ship with
+  # python-downloads = manual, so without UV_PYTHON_DOWNLOADS=automatic uvx
+  # fails with "No interpreter found for Python 3.11" -- silently, in the log.
   _params=$(sampling_params)
   announce_urls "yyama: launching Open WebUI -> " "$WEBUI_PORT"
   echo "       pointed at the API $_api_url"
@@ -389,12 +548,30 @@ launch_webui() {
     DEFAULT_MODEL_PARAMS="$_params" \
     DATA_DIR="$WEBUI_DATA_DIR" \
     WEBUI_SECRET_KEY="$WEBUI_SECRET_KEY" \
+    UV_PYTHON_DOWNLOADS="${UV_PYTHON_DOWNLOADS:-automatic}" \
     uvx --python 3.11 open-webui serve --host "$YYAMA_HOST" --port "$WEBUI_PORT" \
     >"$WEBUI_LOG" 2>&1 &
   WEBUI_PID=$!
-  # Stop Open WebUI and reap it when the API server exits (incl. Ctrl-C), so it
-  # doesn't linger in the background or leave a zombie.
-  trap 'kill "$WEBUI_PID" 2>/dev/null; wait "$WEBUI_PID" 2>/dev/null' EXIT INT TERM
+  # Report the UI's fate, since its output goes to the log: the first run has
+  # uvx install >1GB of dependencies (several minutes, nothing visible), and a
+  # failed start (no Python 3.11 for uv, a port clash, a broken package) would
+  # otherwise be silent. This watcher prints one line when the port answers, or
+  # the log tail if uvx exits before that.
+  (
+    while kill -0 "$WEBUI_PID" 2>/dev/null; do
+      if curl -s -o /dev/null "http://localhost:$WEBUI_PORT/" 2>/dev/null; then
+        echo "yyama: Open WebUI is up -> http://localhost:$WEBUI_PORT"
+        exit 0
+      fi
+      sleep 3
+    done
+    echo "yyama: Open WebUI exited before coming up. Last lines of $WEBUI_LOG:" >&2
+    tail -n 20 "$WEBUI_LOG" >&2
+  ) &
+  WATCH_PID=$!
+  # Stop Open WebUI (and the watcher) and reap them when the API server exits
+  # (incl. Ctrl-C), so nothing lingers in the background or leaves a zombie.
+  trap 'kill "$WATCH_PID" "$WEBUI_PID" 2>/dev/null; wait "$WATCH_PID" "$WEBUI_PID" 2>/dev/null' EXIT INT TERM
 }
 
 # --- llama.cpp backend ---------------------------------------------------
@@ -411,6 +588,11 @@ run_llama() {
   # be re-processed every time. Kept space-free so unquoted $EXTRA word-splits into
   # exactly two argv tokens (flag + JSON). Only for models that support the kwarg.
   THINK='--chat-template-kwargs {"preserve_thinking":true}'
+  # Qwen3.8 keeps preserve_thinking and adds a reasoning_effort dial in the same
+  # template kwargs. Its default (xhigh) thinks long; YYAMA_EFFORT dials it per
+  # launch (medium is a sane agent-loop setting; none = answer directly).
+  THINK38="$THINK"
+  [ -n "$YYAMA_EFFORT" ] && THINK38="--chat-template-kwargs {\"preserve_thinking\":true,\"reasoning_effort\":\"$YYAMA_EFFORT\"}"
 
   # Per-model HF repo + ctx + any extra flags on top of COMMON.
   case "$MODEL" in
@@ -445,6 +627,31 @@ run_llama() {
     CTX=16384 # see 'coder': 16K for reliable agentic tool calls
     EXTRA="$THINK"
     ;;
+  qwen38-lite)
+    # Qwen3.8-27B dense at UD-Q3_K_XL (13.1GB): the small-box cut. Tight on the
+    # 16GB mini; on a 12GB card most of it sits in VRAM with a few GB spilling
+    # to RAM, so it's the fastest way to run Qwen3.8 there. Below the >=Q6 coding
+    # floor -- expect more re-rolls than 'qwen38' on edit-heavy agent work.
+    HF="unsloth/Qwen3.8-27B-GGUF:UD-Q3_K_XL"
+    CTX=16384
+    EXTRA="$THINK38"
+    ;;
+  qwen38)
+    # Qwen3.8-27B DENSE: the successor to the Qwen3.6-27B 'coder' -- same size
+    # and shape, plus native vision (image/video in, projector auto-fetched) and
+    # a reasoning_effort dial (YYAMA_EFFORT). Thinking mode by default. 48GB-
+    # class on a Mac; on a 12GB GPU + 64GB RAM --fit splits it about half/half
+    # and decode is bound by the RAM half (single-digit tok/s).
+    HF="unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL"
+    CTX=16384 # see 'coder': 16K for reliable agentic tool calls
+    EXTRA="$THINK38"
+    ;;
+  qwen38-max)
+    # UD-Q6_K_XL: near-lossless, the same >=Q6 coding floor as coder-max. 48GB.
+    HF="unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL"
+    CTX=16384
+    EXTRA="$THINK38"
+    ;;
   reasoning | qwen36 | qwen)
     HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL"
     # stays 8K (unlike coder/reasoning-max): this is the 16GB-squeezed quant, and
@@ -475,6 +682,13 @@ run_llama() {
     # near-bf16 quality at 4-bit, and the MoE runs far faster than a dense 26B. A
     # thread-favorite for non-coding work (docs, summaries, translation, review).
     HF="unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL"
+    CTX=8192
+    ;;
+  gemma-xl)
+    # Gemma-4-31B dense: the maximum-quality Gemma 4 (vision, 256K). 48GB-class;
+    # on a 12GB card it splits VRAM+RAM like the other dense models -- gemma-pro
+    # (the 4B-active MoE) is the fast Gemma there, this is the smart one.
+    HF="unsloth/gemma-4-31B-it-GGUF:UD-Q4_K_XL"
     CTX=8192
     ;;
   vision)
@@ -518,8 +732,11 @@ run_llama() {
     COMMON="$COMMON --cache-type-k ${YYAMA_KV_K:-f16} --cache-type-v ${YYAMA_KV:-f16}"
   fi
 
-  # Text-only use of the multimodal models (gemma/mtp are omni GGUFs): skip the
-  # vision/audio projector to free its RAM -- handy on 16GB for coding agents.
+  # Text-only use of the multimodal models (gemma/mtp/nano/qwen38 ship an mmproj
+  # that -hf auto-loads): skip the vision/audio projector to free its RAM. Also
+  # the only way to get --cache-reuse on those models -- llama-server disables it
+  # whenever a projector is loaded ("cache_reuse is not supported by multimodal"),
+  # so for a coding agent that lives on prefix reuse, set YYAMA_NOMM=1.
   [ -n "$YYAMA_NOMM" ] && COMMON="$COMMON --no-mmproj"
 
   # Optional speculative decoding with a small SAME-FAMILY draft model (shared
@@ -527,14 +744,13 @@ run_llama() {
   # Qwen3.x dense coder.
   [ -n "$YYAMA_DRAFT" ] && COMMON="$COMMON --hf-repo-draft $YYAMA_DRAFT"
 
-  # Terminal chat: llama-cli, hand the TTY straight over.
+  # Terminal chat: llama-cli (or 'llama cli'), hand the TTY straight over. Chat
+  # is the CLI's default mode; the old -cnv flag is gone from current builds
+  # ("invalid argument: -cnv"), so nothing is passed for it.
   if [ "$MODE" = "cli" ]; then
-    command -v llama-cli >/dev/null 2>&1 || {
-      echo "error: 'llama-cli' not found on PATH. Install llama.cpp (e.g. brew install llama.cpp)." >&2
-      exit 127
-    }
+    LLAMA=$(llama_cmd cli)
     set -x
-    exec llama-cli -hf "$HF" --ctx-size "$CTX" --threads "$THREADS" $COMMON $EXTRA -cnv "$@"
+    exec $LLAMA -hf "$HF" --ctx-size "$CTX" --threads "$THREADS" $COMMON $EXTRA "$@"
   fi
 
   # Server modes need llama-server. It binds YYAMA_HOST (0.0.0.0 by default) so
@@ -543,10 +759,7 @@ run_llama() {
   # --no-context-shift errors when the window fills instead of silently sliding it
   # out from under the model: with agents you want a hard stop (compact / start a
   # fresh turn) over a silent quality cliff that's hard to notice mid-task.
-  command -v llama-server >/dev/null 2>&1 || {
-    echo "error: 'llama-server' not found on PATH. Install llama.cpp (e.g. brew install llama.cpp)." >&2
-    exit 127
-  }
+  LLAMA=$(llama_cmd server)
   SERVER_FLAGS="--host $YYAMA_HOST --cache-reuse 256 --no-context-shift"
 
   if [ "$YYAMA_WEBUI" != "0" ]; then
@@ -554,19 +767,25 @@ run_llama() {
     # port. Run in the FOREGROUND (not exec) so launch_webui's trap reaps the UI.
     launch_webui "$YYAMA_API_URL"
     set -x
-    llama-server -hf "$HF" --ctx-size "$CTX" --threads "$THREADS" \
+    $LLAMA -hf "$HF" --ctx-size "$CTX" --threads "$THREADS" \
       $COMMON $EXTRA $SERVER_FLAGS --port "$YYAMA_API_PORT" --no-webui "$@"
   else
     # Native opt-out: llama.cpp's own built-in web UI (+ API) on WEBUI_PORT.
     announce_urls "yyama: llama.cpp web UI + API -> " "$WEBUI_PORT"
     set -x
-    exec llama-server -hf "$HF" --ctx-size "$CTX" --threads "$THREADS" \
+    exec $LLAMA -hf "$HF" --ctx-size "$CTX" --threads "$THREADS" \
       $COMMON $EXTRA $SERVER_FLAGS --port "$WEBUI_PORT" "$@"
   fi
 }
 
 # --- MLX backend ---------------------------------------------------------
 run_mlx() {
+  # MLX is Apple's framework for Apple Silicon; there is no Linux/CUDA build.
+  [ "$YYAMA_OS" = Darwin ] || {
+    echo "error: '$MODEL' is an MLX alias, and MLX runs only on Apple Silicon (this is $YYAMA_OS)." >&2
+    echo "       Use the llama.cpp aliases here -- see 'yyama list'." >&2
+    exit 1
+  }
   # Resolve mlx-<alias> -> HuggingFace repo.
   case "$MODEL" in
   mlx-fast) HF="mlx-community/Qwen3-4B-Instruct-2507-4bit" ;;
@@ -642,12 +861,16 @@ nano-max unsloth/Qwen3.5-4B-GGUF:Q8_0
 fast unsloth/Qwen3-8B-GGUF:UD-Q5_K_XL
 coder unsloth/Qwen3.6-27B-GGUF:UD-Q4_K_XL
 coder-max unsloth/Qwen3.6-27B-GGUF:Q6_K
+qwen38-lite unsloth/Qwen3.8-27B-GGUF:UD-Q3_K_XL
+qwen38 unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL
+qwen38-max unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL
 reasoning unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL
 reasoning-max unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M
 reasoning-xl unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF:UD-Q3_K_XL
 gemma unsloth/gemma-4-12b-it-GGUF:UD-Q4_K_XL
 gemma-max unsloth/gemma-4-12b-it-GGUF:UD-Q8_K_XL
 gemma-pro unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL
+gemma-xl unsloth/gemma-4-31B-it-GGUF:UD-Q4_K_XL
 vision unsloth/gemma-4-E4B-it-GGUF:UD-Q4_K_XL
 mlx-fast mlx-community/Qwen3-4B-Instruct-2507-4bit
 mlx-coder mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit
@@ -735,10 +958,17 @@ do_connect() {
   [ $# -gt 0 ] || connect_usage
   _tool="$1"
   shift
-  # pi runs inside a container, so the baseUrl reaches the host-bound server via
-  # host.docker.internal (the same hop Open WebUI takes in Docker). --url
+  # pi runs inside a container, so the baseUrl must reach the host-bound server.
+  # macOS Docker/OrbStack provide host.docker.internal for that hop (the same one
+  # Open WebUI takes in Docker). Linux Docker doesn't resolve that name unless the
+  # container is started with --add-host=host.docker.internal:host-gateway, so
+  # there the LAN IP is used instead: the server binds 0.0.0.0, and the LAN
+  # address works from a bridged container and from other machines alike. --url
   # overrides -- use http://localhost:$YYAMA_API_PORT/v1 for a host-native client.
-  _url="http://host.docker.internal:$YYAMA_API_PORT/v1"
+  case "$YYAMA_OS" in
+  Darwin) _url="http://host.docker.internal:$YYAMA_API_PORT/v1" ;;
+  *) _url="http://$(lan_ip || echo localhost):$YYAMA_API_PORT/v1" ;;
+  esac
   _model=""
   _print=0
   while [ $# -gt 0 ]; do

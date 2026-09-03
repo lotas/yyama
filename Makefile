@@ -2,12 +2,13 @@ PREFIX  ?= $(HOME)/.local
 BINDIR  ?= $(PREFIX)/bin
 SCRIPTS := yyama
 
-.PHONY: install uninstall list help
+.PHONY: install uninstall list test help
 
 help:
 	@echo "make install     symlink $(SCRIPTS) into $(BINDIR)"
 	@echo "make uninstall   remove the symlinks"
 	@echo "make list        show available models (llama.cpp + MLX)"
+	@echo "make test        run the shell tests (no llama.cpp / uvx needed)"
 	@echo
 	@echo "Override the destination with: make install PREFIX=/usr/local"
 
@@ -30,3 +31,7 @@ uninstall:
 
 list:
 	@./yyama list
+
+test:
+	@./tests/launch_test.sh
+	@./tests/connect_test.sh

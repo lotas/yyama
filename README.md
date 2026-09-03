@@ -1,17 +1,21 @@
 # yyama
 
 A tiny POSIX-`sh` wrapper for running a curated set of local models on Apple
-Silicon, across two backends behind **one command**:
-[`llama.cpp`](https://github.com/ggml-org/llama.cpp) (GGUF, Metal) for the plain
-aliases, and [MLX](https://github.com/ml-explore/mlx) (`mlx-lm` via `uvx`) for
-aliases prefixed `mlx-`. One command picks the model, quant, backend, and sane
-flags; a per-machine config file tunes it for the box you're on (here: a 16 GB M4
-mini for daily use and a 48 GB M4 Pro for the heavy quants).
+Silicon **and Linux + NVIDIA**, across two backends behind **one command**:
+[`llama.cpp`](https://github.com/ggml-org/llama.cpp) (GGUF; Metal on macOS, CUDA on
+Linux) for the plain aliases, and [MLX](https://github.com/ml-explore/mlx) (`mlx-lm`
+via `uvx`, Apple Silicon only) for aliases prefixed `mlx-`. One command picks the
+model, quant, backend, and sane flags; a per-machine config file tunes it for the box
+you're on (here: a 16 GB M4 mini for daily use, a 48 GB M4 Pro for the heavy quants,
+and a Ryzen 7800X3D / 64 GB / RTX 4070 Super 12 GB Linux desktop — see
+[Linux / NVIDIA](#linux--nvidia-cuda)).
 
 The `mlx-` prefix is the only routing signal: `yyama coder` runs the llama.cpp
-coder, `yyama mlx-coder` runs the MLX one. Every llama.cpp launch gets full Metal
-offload (`-ngl 99`), flash attention, `--mlock` (weights pinned in RAM), and native
-chat-template parsing (`--jinja`). Server mode also enables `--cache-reuse` (a repeated
+coder, `yyama mlx-coder` runs the MLX one. Every llama.cpp launch gets flash attention
+and native chat-template parsing (`--jinja`); on macOS also full Metal offload
+(`-ngl 99`) and `--mlock` (weights pinned in RAM), while on Linux the offload is left
+to llama.cpp's `--fit`, which splits a model larger than VRAM between the GPU and
+RAM by itself. Server mode also enables `--cache-reuse` (a repeated
 system-prompt prefix is reused from the KV cache across requests), `--no-context-shift`
 (a hard stop when the window fills, instead of a silent quality cliff), and
 `preserve_thinking` on the Qwen3.6 thinking models (so the cache actually hits across
@@ -19,8 +23,8 @@ agent turns) — all tuned for agent loops. See [Coding agents](#coding-agents).
 
 ## Requirements
 
-- `llama.cpp` on `PATH` (`llama-server`, `llama-cli`) — e.g. `brew install llama.cpp` — for the plain aliases
-- For the MLX models (`mlx-*` aliases): [`uv`](https://docs.astral.sh/uv/) on `PATH` — e.g. `brew install uv`
+- `llama.cpp` on `PATH` for the plain aliases — either the split binaries (`llama-server`, `llama-cli`; e.g. `brew install llama.cpp`) or the unified `llama` binary from the official installer (`curl -LsSf https://llama.app/install.sh | sh`, which auto-detects CUDA / ROCm / Vulkan / Metal). `yyama` uses whichever it finds (`llama serve` *is* `llama-server`).
+- For the MLX models (`mlx-*` aliases, macOS only): [`uv`](https://docs.astral.sh/uv/) on `PATH` — e.g. `brew install uv`
 - Models download from Hugging Face on first run into the shared `YYAMA_CACHE` (default `~/.cache/yyama`). For faster, un-rate-limited pulls of the big quants, authenticate once with `huggingface-cli login` (or set `HF_TOKEN` in env / `~/.config/yyama.conf`). Downloads resume if interrupted.
 
 ## Usage
@@ -32,37 +36,46 @@ yyama config    # create / show ~/.config/yyama.conf
 yyama           # help
 ```
 
-- `<model>` — an alias from the tables below. Plain aliases run on llama.cpp (append `-max` for the 48 GB-class quant); `mlx-*` aliases run on MLX.
+- `<model>` — an alias from the tables below. Plain aliases run on llama.cpp (append `-max` for the 48 GB-class quant); `mlx-*` aliases run on MLX (Apple Silicon only — they refuse to start elsewhere).
 - `[mode]` — `server` (default) or `cli` (terminal chat). In `server` mode, **Open WebUI** opens at <http://localhost:8080> in front of the backend's OpenAI API on `:8081` (see [Web UI](#web-ui)); `YYAMA_WEBUI=0` opts out to the native path.
 - Anything after that is passed straight through to the selected backend (`llama.cpp` or `mlx_lm`).
 
 ```sh
 yyama coder                                # Qwen3.6-27B dense coder + web UI (48 GB)
-yyama reasoning-max cli                    # full-quality 35B MoE, terminal chat (48 GB)
+yyama reasoning-max cli                    # full-quality 35B MoE, terminal chat (48 GB / 12 GB GPU + RAM)
+yyama qwen38                               # Qwen3.8-27B: vision + reasoning_effort dial
 yyama mlx-coder                            # 30B MoE coder via MLX + Open WebUI
 YYAMA_CTX=max YYAMA_KV=q8_0 yyama gemma     # full native context, KV-quantized
+YYAMA_EFFORT=medium yyama qwen38           # dial Qwen3.8's thinking down for agent loops
 ```
 
 ## Models
 
-Fit on 16 GB: `+` fits · `~` tight · `x` needs 48 GB.
+Two fit columns. **16 GB** (Mac mini): `+` fits · `~` tight · `x` needs the 48 GB Mac.
+**12 GB GPU** (RTX 4070 Super + 64 GB RAM, Linux): `+` whole model in VRAM · `~` split
+VRAM+RAM by `--fit` — a **MoE** stays fast that way (experts in RAM, attention on the
+GPU), a **dense** model drops to single-digit tok/s.
 
-| alias | model | quant | size | 16 GB | native context |
-|---|---|---|---|:---:|---|
-| `nano`          | Qwen3.5-4B            | UD-Q5_K_XL | 3.25 GB | `+` | 256K (1M YaRN) |
-| `nano-max`      | Qwen3.5-4B            | Q8_0       | 4.48 GB | `+` | 256K (1M YaRN) |
-| `fast`          | Qwen3-8B              | UD-Q5_K_XL | 5.9 GB  | `+` | 32K (128K YaRN) |
-| `coder`         | Qwen3.6-27B **dense**| UD-Q4_K_XL | ~16.5 GB| `x` | 256K (1M YaRN) |
-| `coder-max`     | Qwen3.6-27B **dense**| Q6_K       | ~22 GB  | `x` | 256K (1M YaRN) |
-| `reasoning`     | Qwen3.6-35B-A3B MoE  | UD-Q2_K_XL | 12.3 GB | `~` | 256K (1M YaRN) |
-| `reasoning-max` | Qwen3.6-35B-A3B MoE  | UD-Q4_K_M  | 22.1 GB | `x` | 256K (1M YaRN) |
-| `reasoning-xl`  | Qwen3-Next-80B-A3B   | UD-Q3_K_XL | 35.6 GB | `x` | 256K |
-| `gemma`         | gemma-4-12b-it       | UD-Q4_K_XL | 7.4 GB  | `+` | 256K |
-| `gemma-max`     | gemma-4-12b-it       | UD-Q8_K_XL | ~13 GB  | `~` | 256K |
-| `gemma-pro`     | gemma-4-26B-A4B QAT  | UD-Q4_K_XL | ~17 GB  | `x` | 256K |
-| `vision`        | gemma-4-E4B-it       | UD-Q4_K_XL | ~5.1 GB | `+` | 128K |
-| `mtp`           | gemma-4-12b-it + MTP | UD-Q4_K_XL | ~7.9 GB | `+` | 256K |
-| `mtp-max`       | gemma-4-12b-it + MTP | UD-Q8_K_XL | ~13.5 GB| `~` | 256K |
+| alias | model | quant | size | 16 GB | 12 GB GPU | native context |
+|---|---|---|---|:---:|:---:|---|
+| `nano`          | Qwen3.5-4B            | UD-Q5_K_XL | 3.25 GB | `+` | `+` | 256K (1M YaRN) |
+| `nano-max`      | Qwen3.5-4B            | Q8_0       | 4.48 GB | `+` | `+` | 256K (1M YaRN) |
+| `fast`          | Qwen3-8B              | UD-Q5_K_XL | 5.9 GB  | `+` | `+` | 32K (128K YaRN) |
+| `coder`         | Qwen3.6-27B **dense**| UD-Q4_K_XL | ~16.5 GB| `x` | `~` | 256K (1M YaRN) |
+| `coder-max`     | Qwen3.6-27B **dense**| Q6_K       | ~22 GB  | `x` | `~` | 256K (1M YaRN) |
+| `qwen38-lite`   | Qwen3.8-27B **dense**| UD-Q3_K_XL | 13.1 GB | `~` | `~` | 256K (1M YaRN) |
+| `qwen38`        | Qwen3.8-27B **dense**| UD-Q4_K_XL | 17.6 GB | `x` | `~` | 256K (1M YaRN) |
+| `qwen38-max`    | Qwen3.8-27B **dense**| UD-Q6_K_XL | 25.3 GB | `x` | `~` | 256K (1M YaRN) |
+| `reasoning`     | Qwen3.6-35B-A3B MoE  | UD-Q2_K_XL | 12.3 GB | `~` | `~` | 256K (1M YaRN) |
+| `reasoning-max` | Qwen3.6-35B-A3B MoE  | UD-Q4_K_M  | 22.1 GB | `x` | `~` | 256K (1M YaRN) |
+| `reasoning-xl`  | Qwen3-Next-80B-A3B   | UD-Q3_K_XL | 35.6 GB | `x` | `~` | 256K |
+| `gemma`         | gemma-4-12b-it       | UD-Q4_K_XL | 7.4 GB  | `+` | `+` | 256K |
+| `gemma-max`     | gemma-4-12b-it       | UD-Q8_K_XL | 13.6 GB | `~` | `~` | 256K |
+| `gemma-pro`     | gemma-4-26B-A4B QAT  | UD-Q4_K_XL | 14.2 GB | `x` | `~` | 256K |
+| `gemma-xl`      | gemma-4-31B-it **dense** | UD-Q4_K_XL | 18.8 GB | `x` | `~` | 256K |
+| `vision`        | gemma-4-E4B-it       | UD-Q4_K_XL | ~5.1 GB | `+` | `+` | 128K |
+| `mtp`           | gemma-4-12b-it + MTP | UD-Q4_K_XL | ~7.9 GB | `+` | `+` | 256K |
+| `mtp-max`       | gemma-4-12b-it + MTP | UD-Q8_K_XL | ~13.5 GB| `~` | `~` | 256K |
 
 `nano` (Qwen3.5-4B) is the smallest all-round **tool-caller** (with thinking); `vision`
 (gemma-4-E4B) is a tiny multimodal model that also takes **image/audio** input — handy
@@ -85,6 +98,21 @@ and code review.
 These dense coders are 48 GB-class. On a 16 GB box there isn't a great *dedicated* coder
 (sub-30B dense isn't worth much for code); lean on the squeezed `reasoning` MoE, the MLX
 `mlx-coder`, or a frontier model for the heavy lifting and a local model for the rest.
+
+**`qwen38` is Qwen3.8-27B — the `coder`'s successor.** Same 27B dense shape, 256K native
+(1M YaRN), but it adds **native vision** (image/video in — the projector is auto-fetched, as
+with `gemma`) and a **`reasoning_effort` dial** (`xhigh` default, then `high`/`medium`/`low`/
+`none`) that `yyama` exposes as `YYAMA_EFFORT`. It keeps `preserve_thinking`, so agent-loop
+cache reuse works exactly as on `coder`. Qwen moved the recommended thinking-mode sampling
+to `temp 1.0 / top_p 0.95 / top_k 20` for this generation, and the preset follows. The
+family here is `qwen38-lite` (UD-Q3_K_XL, the 12–16 GB cut: tight on the mini, mostly
+in-VRAM on the 12 GB card), `qwen38` (UD-Q4_K_XL) and `qwen38-max` (UD-Q6_K_XL, the ≥Q6
+coding floor). The other Qwen3.8 releases don't fit these boxes: `Qwen3.8-Flash-Next` is a
+125B-A6B hybrid (111 GB at Q4, 79 GB even at Q2) and the 2.4T flagship is datacenter-only.
+
+`gemma-xl` (gemma-4-31B, dense) is the maximum-quality Gemma 4 — vision, 256K — for the
+48 GB Mac; on the 12 GB card it runs split like the other dense models, so `gemma-pro`
+(the 4B-active MoE) stays the *fast* Gemma there and `gemma-xl` the smart one.
 
 > **Quant floor for coding.** Don't run a coder below ~`Q6` if you can fit it. Low quants
 > (`Q4` and under) loop more and botch edit/tool calls; the re-rolls cost more wall-clock than
@@ -128,8 +156,10 @@ browser ─► Open WebUI (:8080) ─► backend OpenAI API (:8081)
 ```
 
 Open WebUI runs via `uvx` (no install beyond [`uv`](https://docs.astral.sh/uv/)) in the
-background and is stopped automatically when you quit (incl. Ctrl-C). First run is slow
-while `uvx` fetches it; logs go to `$TMPDIR/yyama-webui.log`. Only one backend runs at a
+background and is stopped automatically when you quit (incl. Ctrl-C). **The first run is
+slow** — `uvx` installs well over a gigabyte of dependencies before the UI answers, which can
+take several minutes with nothing visible; `yyama` prints `Open WebUI is up` once the port
+responds, and the log tail if it dies first. Logs go to `$TMPDIR/yyama-webui.log`. Only one backend runs at a
 time, so both share the `:8081` API port. The UI runs without a sign-in screen
 (`WEBUI_AUTH=False`) — export `WEBUI_AUTH=True` for accounts. Its state (sqlite db,
 uploads, secret key) lives in `WEBUI_DATA_DIR` (default `$YYAMA_CACHE/open-webui`), so
@@ -151,8 +181,9 @@ anything you tweak per-model or per-chat in the UI still wins.
 | family | aliases | defaults |
 |---|---|---|
 | Qwen3 thinking | `nano`, `nano-max`, `fast`, `coder`, `coder-max`, `reasoning`, `reasoning-max`, `mlx-reasoning`, `mlx-reasoning-max` | `temp 0.6, top_p 0.95, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
+| Qwen3.8 thinking | `qwen38-lite`, `qwen38`, `qwen38-max` | `temp 1.0, top_p 0.95, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
 | Qwen instruct | `reasoning-xl`, `mlx-fast`, `mlx-coder`, `mlx-xl` | `temp 0.7, top_p 0.8, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
-| Gemma | `gemma`, `gemma-max`, `gemma-pro`, `vision`, `mtp`, `mtp-max` | `temp 1.0, top_p 0.95, top_k 64, repetition_penalty 1.1, repetition_context_size 256` |
+| Gemma | `gemma`, `gemma-max`, `gemma-pro`, `gemma-xl`, `vision`, `mtp`, `mtp-max` | `temp 1.0, top_p 0.95, top_k 64, repetition_penalty 1.1, repetition_context_size 256` |
 
 The preset now carries the **anti-loop pair** (`repetition_penalty` + `repetition_context_size`)
 as well as `top_k`. The `repetition_context_size 256` matters: `mlx_lm.server`'s default
@@ -216,6 +247,74 @@ yyama mlx-xl cli                # 80B MoE, terminal chat
 > headroom. If it OOMs, raise the limit: `sudo sysctl iogpu.wired_limit_mb=44000` (resets on
 > reboot). The GGUF `reasoning-xl` (35.6 GB) is the roomier — if slower — alternative.
 
+## Linux / NVIDIA (CUDA)
+
+The same script runs on a Linux box with an NVIDIA card; only the llama.cpp aliases apply
+(`mlx-*` refuse to start — MLX is Apple-Silicon-only). Reference box: **Ryzen 7 7800X3D,
+64 GB DDR5, RTX 4070 Super 12 GB** (Nobara).
+
+**Install llama.cpp.** The official releases ship no Linux CUDA tarball (CPU / Vulkan / ROCm
+only — CUDA builds are Windows-only), so use the official installer, which probes the GPU and
+fetches a CUDA build:
+
+```sh
+curl -LsSf https://llama.app/install.sh | sh     # -> ~/.local/bin/llama  (SKIP_CUDA=1 to force Vulkan)
+```
+
+That installs the unified `llama` binary: `llama serve` is `llama-server`, `llama cli` is
+`llama-cli`. `yyama` picks up either packaging (split binaries win if both are on `PATH`).
+
+**How a 12 GB card runs 22 GB models.** `yyama` passes **no `-ngl`** on Linux, so llama.cpp's
+defaults apply: `-ngl auto` plus `--fit on` measure the free VRAM (leaving a 1 GiB margin for
+the desktop) and decide the split themselves — and for a MoE they park the **experts** in RAM
+first (`--n-cpu-moe`), keeping attention and the shared layers on the GPU. Only the ~3–4 B
+*active* parameters are touched per token, so a 22 GB `reasoning-max` or 14 GB `gemma-pro`
+decodes at a very usable clip even though most of the file lives in system RAM. A **dense**
+model gets the same split, but every parameter is touched per token, so decode is bound by
+the RAM half (DDR5 ≈ 60 GB/s vs the card's 500): a half-offloaded 27B lands in the single
+digits tok/s. That's the whole logic of the `12 GB GPU` column:
+
+- **Fully in VRAM, fast:** `nano`, `fast`, `gemma`, `vision`, `mtp` — the everyday set.
+- **MoE, experts in RAM, still fast:** `reasoning-max` (35B-A3B), `gemma-pro` (26B-A4B QAT),
+  `reasoning-xl` (80B-A3B, 35.6 GB — fits the 64 GB comfortably). On this box there's no
+  reason to run the 16 GB-squeezed `reasoning` (Q2): the Q4 `reasoning-max` costs nothing extra.
+- **Dense, split, slow but strong:** `qwen38-lite` (13.1 GB — only a couple of GB spill, so
+  it's the fastest Qwen3.8 here), `qwen38`, `coder`, `gemma-xl`. Use them when quality
+  matters more than latency, or as the "implement" half of a plan-with-frontier workflow.
+
+**Knobs.** Leave them blank and `--fit` does the right thing; they exist for when it doesn't:
+
+| variable | effect |
+|---|---|
+| `YYAMA_NGL=N` | pin the GPU layer count (`-ngl N`) instead of `auto` |
+| `YYAMA_CPU_MOE=all` / `=N` | force every expert (`--cpu-moe`) or the first N layers' experts (`--n-cpu-moe N`) into RAM — the manual, always-safe MoE setting on 12 GB |
+| `YYAMA_KV=q8_0` | as on the Mac: quantize the *value* cache to fit a bigger window; leave K at f16 |
+| `YYAMA_EFFORT=medium` | Qwen3.8 only: `reasoning_effort` (`none`/`low`/`medium`/`high`/`xhigh`) |
+| `YYAMA_CUDA_GRAPHS=1` | re-enable CUDA graphs (off by default on Linux — see below) |
+
+**CUDA graphs are off by default on Linux.** The llama.app builds (b10679 as of this
+writing) crash on the **second** chat turn, and again on exit, with
+`cublasCreate_v2: the resource allocation failed` — with gigabytes of VRAM free. The cause
+is their multi-stream CUDA-graph optimization, which creates a cuBLAS handle lazily on a
+non-zero stream in the middle of graph capture, where allocations are illegal.
+`GGML_CUDA_GRAPH_OPT=0` cures the turn but not the exit; `GGML_CUDA_DISABLE_GRAPHS=1` cures
+both, so `yyama` exports it on Linux. The cost is some decode speed (most visible on small
+models — the 4B `nano` did 104 tok/s with graphs on). When a build without the bug lands,
+set `YYAMA_CUDA_GRAPHS=1` in `~/.config/yyama.conf` to get graphs back.
+
+`--mlock` is not passed on Linux (it needs a raised `memlock` ulimit, and the weights that
+matter for speed sit in VRAM anyway), and `THREADS` stays at 8 — the 7800X3D's physical
+core count, which is what llama.cpp's CPU side wants (not the 16 SMT threads).
+
+**Networking.** `YYAMA_HOST=0.0.0.0` binds the LAN as on the Mac, and the launch banner
+prints the LAN URL (found via the default route). `yyama connect pi` defaults to that LAN
+IP on Linux rather than `host.docker.internal`, which Linux Docker doesn't resolve without
+`--add-host=host.docker.internal:host-gateway`; `--url` overrides as before.
+
+> **Sizing reality check.** Before a 20 GB download, check [llmcheck.net/benchmarks](https://llmcheck.net/benchmarks)
+> for this GPU class. The rule of thumb above (MoE ≈ fast, dense ≈ slow when split) is
+> the thing to remember; exact tok/s depends on how much `--fit` had to spill.
+
 ## API & images
 
 In `server` mode the active backend exposes an **OpenAI-compatible** REST API on `:8081`
@@ -232,8 +331,8 @@ client.chat.completions.create(model="local", messages=[{"role": "user", "conten
 
 Endpoints: `/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/v1/embeddings`.
 
-**Images / vision** work out of the box on the multimodal models (`gemma`, `mtp`) — the
-projector is loaded by default. Send an image the standard OpenAI way (useful for things
+**Images / vision** work out of the box on the multimodal models (`gemma`, `gemma-xl`,
+`qwen38`, `mtp`) — the projector is loaded by default. Send an image the standard OpenAI way (useful for things
 like classification):
 
 ```python
@@ -243,8 +342,12 @@ client.chat.completions.create(model="local", messages=[{"role": "user", "conten
 ]}])
 ```
 
-Set `YYAMA_NOMM=1` only when you want **text-only** use and would rather reclaim the
+Set `YYAMA_NOMM=1` when you want **text-only** use and would rather reclaim the
 projector's RAM (e.g. a coding agent on the 16 GB mini). Leave it unset to keep vision on.
+One catch: `llama-server` **disables `--cache-reuse` whenever a projector is loaded**
+(`cache_reuse is not supported by multimodal`), and `-hf` auto-loads the projector for every
+model that ships one (`nano`, `gemma`, `qwen38`, …). So for an agent loop that depends on
+prefix reuse, run the model text-only: `YYAMA_NOMM=1 yyama qwen38`.
 
 ## Coding agents
 
@@ -310,7 +413,7 @@ Shared:
 |---|---|---|
 | `YYAMA_CACHE` | `~/.cache/yyama` | shared model cache for both backends (GGUF **and** MLX); both use the HuggingFace `models--org--name/` layout, so one dir holds everything |
 | `YYAMA_HOST`  | `0.0.0.0`           | server bind address (`127.0.0.1` = localhost only) |
-| `THREADS`     | `8`                 | CPU threads |
+| `THREADS`     | `8`                 | CPU threads (physical cores: right for both the M4 Pro and the 8-core 7800X3D) |
 
 Front-end / ports (both backends):
 
@@ -330,8 +433,12 @@ llama.cpp (plain aliases):
 | `YYAMA_CTX`   | per-model default   | `max` = full native window, or an explicit token count |
 | `YYAMA_KV`    | `f16`               | **value**-cache quant; `q8_0` reclaims KV RAM. The **key** cache stays `f16` (see below) |
 | `YYAMA_KV_K`  | `f16`               | **key**-cache quant; opt in only if you need the headroom — quantizing K breaks tool calls (see below) |
-| `YYAMA_NOMM`  | off (projector on)  | skip the multimodal projector on `gemma`/`mtp` for text-only use (frees RAM) |
+| `YYAMA_NOMM`  | off (projector on)  | skip the multimodal projector on `gemma`/`qwen38`/`mtp` for text-only use (frees RAM) |
 | `YYAMA_DRAFT` | none                | draft-model HF repo for speculative decoding (e.g. a 0.5B for the dense coder) |
+| `YYAMA_NGL`   | platform default    | GPU layers: blank = `-ngl 99` on macOS, nothing on Linux (llama.cpp's `-ngl auto` + `--fit` split the model); a number pins it |
+| `YYAMA_CPU_MOE` | auto (`--fit`)    | MoE experts kept in RAM: `all` (`--cpu-moe`) or `N` layers (`--n-cpu-moe N`) — see [Linux / NVIDIA](#linux--nvidia-cuda) |
+| `YYAMA_EFFORT` | model default      | Qwen3.8 `reasoning_effort` for the `qwen38*` aliases: `none`/`low`/`medium`/`high`/`xhigh` |
+| `YYAMA_CUDA_GRAPHS` | off on Linux    | `1` re-enables CUDA graphs; blank exports `GGML_CUDA_DISABLE_GRAPHS=1` to dodge the llama.app-build crash (see [Linux / NVIDIA](#linux--nvidia-cuda)) |
 
 > **Why K and V are split.** Setting `YYAMA_KV=q8_0` quantizes only the **value** cache and
 > leaves the **key** cache at `f16`. Quantizing the key cache is what corrupts tool-call JSON
@@ -358,6 +465,8 @@ mv ~/.cache/huggingface/hub/models--*  ~/.cache/yyama/   # MLX repos
 ```
 
 ## Tuning notes (M4)
+
+(The Linux/CUDA equivalents live in [Linux / NVIDIA](#linux--nvidia-cuda).)
 
 - **`--flash-attn`** keeps KV-cache growth in check as conversations get longer.
 - **`--mlock`** pins weights in RAM so macOS doesn't page the model out under memory

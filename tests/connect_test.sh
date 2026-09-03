@@ -14,15 +14,21 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 CATALOG_N=$("$YYAMA" connect pi --print | jq '.providers.yyama.models | length')
 
 # 1. --print emits the full catalog as valid JSON with the expected shape.
-js=$(YYAMA_API_PORT=8081 "$YYAMA" connect pi --print)
-printf '%s' "$js" | jq -e '.providers.yyama.baseUrl == "http://host.docker.internal:8081/v1"' >/dev/null || fail "default baseUrl wrong"
+# The default baseUrl is platform-specific: host.docker.internal on macOS, this
+# machine's LAN IP (or localhost) on Linux -- so pin YYAMA_OS for each case.
+js=$(YYAMA_API_PORT=8081 YYAMA_OS=Darwin "$YYAMA" connect pi --print)
+printf '%s' "$js" | jq -e '.providers.yyama.baseUrl == "http://host.docker.internal:8081/v1"' >/dev/null || fail "default macOS baseUrl wrong"
+YYAMA_API_PORT=8081 YYAMA_OS=Linux "$YYAMA" connect pi --print | jq -e '.providers.yyama.baseUrl | test("^http://[0-9.]+:8081/v1$") or . == "http://localhost:8081/v1"' >/dev/null || fail "default Linux baseUrl wrong"
 printf '%s' "$js" | jq -e '.providers.yyama.api == "openai-completions"' >/dev/null || fail "api wrong"
 printf '%s' "$js" | jq -e '.providers.yyama.apiKey == "local"' >/dev/null || fail "apiKey wrong"
-[ "$CATALOG_N" -ge 17 ] || fail "expected the full catalog (>=17 models), got $CATALOG_N"
+[ "$CATALOG_N" -ge 21 ] || fail "expected the full catalog (>=21 models), got $CATALOG_N"
 # id = repo path, name = yyama alias, for a known model.
 printf '%s' "$js" | jq -e '.providers.yyama.models[] | select(.name=="mlx-reasoning") | .id == "mlx-community/Qwen3.6-35B-A3B-4bit"' >/dev/null || fail "mlx-reasoning id/name wrong"
 # mtp/mtp-max are intentionally excluded.
 printf '%s' "$js" | jq -e 'any(.providers.yyama.models[]; .name=="mtp") | not' >/dev/null || fail "mtp should be excluded"
+# the Qwen3.8 / Gemma-31B additions are registered too.
+printf '%s' "$js" | jq -e '.providers.yyama.models[] | select(.name=="qwen38") | .id == "unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL"' >/dev/null || fail "qwen38 id/name wrong"
+printf '%s' "$js" | jq -e 'any(.providers.yyama.models[]; .name=="gemma-xl")' >/dev/null || fail "gemma-xl missing"
 
 # 2. --model limits output to a single entry, named from the catalog.
 js=$("$YYAMA" connect pi --print --model mlx-community/Qwen3.6-35B-A3B-4bit)
@@ -45,7 +51,7 @@ mkdir -p "$tmp/.pi/agent"
 printf '{ "providers": { "openai": { "apiKey": "sk-x" } } }\n' > "$cfg"
 HOME="$tmp" "$YYAMA" connect pi >/dev/null
 jq -e '.providers.openai.apiKey == "sk-x"' "$cfg" >/dev/null || fail "merge dropped existing provider"
-jq -e '.providers.yyama.models | length >= 17' "$cfg" >/dev/null || fail "merge did not add yyama"
+jq -e '.providers.yyama.models | length >= 21' "$cfg" >/dev/null || fail "merge did not add yyama"
 [ -f "$cfg.bak" ] || fail "no .bak backup written"
 
 # 6. Unknown tool, not-yet-built tools, and missing tool all exit non-zero.
