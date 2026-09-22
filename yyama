@@ -17,9 +17,11 @@
 #   <model>  llama.cpp:  nano | fast | coder | qwen38 | reasoning | gemma | vision | mtp
 #                        (append -max for the higher-quality quant; reasoning-xl = 80B;
 #                         coder = Qwen3.6-27B dense; qwen38 = Qwen3.8-27B dense
-#                         (-lite = its 12GB-GPU cut); gemma-pro = QAT MoE; gemma-xl = 31B)
-#            MLX:        mlx-fast | mlx-coder | mlx-reasoning | mlx-xl   (macOS only)
-#                        (mlx-reasoning-max = 6-bit, near-lossless)
+#                         (-lite = its 12GB-GPU cut, -q5 = its 32GB-Mac quant);
+#                         ornith = Ornith-1.5 35B-A3B agentic coder MoE;
+#                         gemma-pro = QAT MoE; gemma-xl = 31B)
+#            MLX:        mlx-fast | mlx-coder | mlx-reasoning | mlx-ornith | mlx-qwen38 |
+#                        mlx-xl   (macOS only; mlx-reasoning-max = 6-bit, near-lossless)
 #   [mode]   server (default; Open WebUI :8080, OpenAI API :8081) | cli (terminal chat)
 #            (YYAMA_WEBUI=0 -> llama's own built-in UI, or MLX API-only)
 #
@@ -400,9 +402,11 @@ list_models() {
   row_gguf "*Qwen3.6-27B-Q6_K*.gguf" coder-max "Qwen3.6-27B dense" Q6_K ~22GB '~' d "256K (1M YaRN)" "dense coder at quality quant (>=Q6)"
   row_gguf "*Qwen3.8-27B-UD-Q3_K_XL*.gguf" qwen38-lite "Qwen3.8-27B dense" UD-Q3_K_XL 13.1GB + d "256K (1M YaRN)" "Qwen3.8 small-box cut: only a few GB spill on 12GB"
   row_gguf "*Qwen3.8-27B-UD-Q4_K_XL*.gguf" qwen38 "Qwen3.8-27B dense" UD-Q4_K_XL 17.6GB + d "256K (1M YaRN)" "coder successor: vision + reasoning_effort dial"
+  row_gguf "*Qwen3.8-27B-UD-Q5_K_XL*.gguf" qwen38-q5 "Qwen3.8-27B dense" UD-Q5_K_XL 20.9GB + d "256K (1M YaRN)" "Qwen3.8 at the best quant under 32GB's default cap"
   row_gguf "*Qwen3.8-27B-UD-Q6_K_XL*.gguf" qwen38-max "Qwen3.8-27B dense" UD-Q6_K_XL 25.3GB x d "256K (1M YaRN)" "Qwen3.8 at near-lossless quant (48GB)"
   row_gguf "*Qwen3.6-35B-A3B-UD-Q2_K_XL*.gguf" reasoning "Qwen3.6-35B-A3B MoE" UD-Q2_K_XL 12.3GB + m "256K (1M YaRN)" "frontier reasoning, low-RAM Q2 cut"
   row_gguf "*Qwen3.6-35B-A3B-UD-Q4_K_M*.gguf" reasoning-max "Qwen3.6-35B-A3B MoE" UD-Q4_K_M 22.1GB '~' m "256K (1M YaRN)" "frontier reasoning, full quality"
+  row_gguf "*Ornith-1.5-35B*Q4_K_M*.gguf" ornith "Ornith-1.5-35B-A3B" Q4_K_M 21.9GB '~' m "256K (1M YaRN)" "agentic coder: Qwen3.5-35B-A3B post-trained for SWE"
   row_gguf "*Qwen3-Next-80B-A3B*UD-Q3_K_XL*.gguf" reasoning-xl "Qwen3-Next-80B-A3B" UD-Q3_K_XL 35.6GB x m "256K" "80B MoE, 3B active -- biggest that fits 48GB / 64GB RAM"
   row_gguf "*gemma-4-12b-it-UD-Q4_K_XL*.gguf" gemma "gemma-4-12b-it" UD-Q4_K_XL 7.4GB + v "256K" "balanced multimodal all-rounder"
   row_gguf "*gemma-4-12b-it-UD-Q8_K_XL*.gguf" gemma-max "gemma-4-12b-it" UD-Q8_K_XL 13.6GB + d "256K" "multimodal, near-lossless"
@@ -418,7 +422,7 @@ list_models() {
     echo "  'tight' rows exceed macOS's default GPU cap (~2/3 of RAM, ~21GB); raise it with"
     echo "  sudo sysctl iogpu.wired_limit_mb=26000   (resets on reboot)."
     echo
-    echo "MLX  (mlx-lm via uvx; 32GB Mac: mlx-fast/mlx-coder fit, mlx-reasoning tight, rest 48GB)"
+    echo "MLX  (mlx-lm via uvx; 32GB Mac: fast/coder/qwen38 fit, reasoning/ornith tight, rest 48GB)"
   else
     echo "  Sweet spot on a 12GB card: the MoE rows (reasoning-max, gemma-pro, reasoning-xl) --"
     echo "  experts live in RAM, attention on the GPU. Dense 'split' rows run, but slowly."
@@ -430,6 +434,8 @@ list_models() {
   row_mlx mlx-fast "mlx-community/Qwen3-4B-Instruct-2507-4bit" "~2.4GB" "snappy non-thinking instruct -- answers directly (good for chat UIs)"
   row_mlx mlx-coder "mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit" "~17.2GB" "30B MoE coder, 3B active -- fast, non-thinking; agentic coding & tools"
   row_mlx mlx-reasoning "mlx-community/Qwen3.6-35B-A3B-4bit" "~20.4GB" "frontier 35B MoE reasoner (MLX twin of 'reasoning-max')"
+  row_mlx mlx-ornith "mlx-community/Ornith-1.0-35B-4bit" "~20.4GB" "agentic coder MoE (Ornith 1.0 -- no plain-MLX 1.5 fits 32GB yet)"
+  row_mlx mlx-qwen38 "lmstudio-community/Qwen3.8-27B-MLX-5bit" "~19.4GB" "Qwen3.8-27B dense at 5-bit (MLX twin of 'qwen38-q5')"
   row_mlx mlx-reasoning-max "mlx-community/Qwen3.6-35B-A3B-6bit" "~26GB" "same model at 6-bit -- near-lossless quality option (48GB)"
   row_mlx mlx-xl "mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit" "~44.8GB" "80B MoE, 3B active -- smartest; TIGHT on 48GB (see note)"
   echo
@@ -457,11 +463,12 @@ sampling_params() {
   case "$MODEL" in
   # Qwen3 thinking models: temp 0.6 / top_p 0.95 (never greedy -- it loops).
   # coder/coder-max are Qwen3.6-27B dense with thinking, so they get this preset.
-  nano | nano-max | fast | small | reasoning | qwen36 | qwen | reasoning-max | coder | coder-max | mlx-reasoning | mlx-reasoning-max)
+  # Ornith (Qwen3.5-35B-A3B fine-tune) keeps the same general-use values on its card.
+  nano | nano-max | fast | small | reasoning | qwen36 | qwen | reasoning-max | coder | coder-max | ornith | mlx-reasoning | mlx-reasoning-max | mlx-ornith)
     printf '{"temperature":0.6,"top_p":0.95,"top_k":20,"repetition_penalty":1.1,"repetition_context_size":256}' ;;
   # Qwen3.8 thinking: Qwen's recommendation moved up to temp 1.0 / top_p 0.95
   # (top_k 20, min_p 0) for this generation -- not the 0.6 of Qwen3/3.6.
-  qwen38 | qwen38-lite | qwen38-max)
+  qwen38 | qwen38-lite | qwen38-q5 | qwen38-max | mlx-qwen38)
     printf '{"temperature":1.0,"top_p":0.95,"top_k":20,"repetition_penalty":1.1,"repetition_context_size":256}' ;;
   # Qwen instruct / non-thinking: temp 0.7 / top_p 0.8.
   reasoning-xl | qwen-next | mlx-fast | mlx-coder | mlx-xl)
@@ -485,8 +492,10 @@ sampling_params() {
 mlx_sampling_flags() {
   [ -n "${MLX_SAMPLING:-}" ] && { printf '%s' "$MLX_SAMPLING"; return; }
   case "$MODEL" in
-  mlx-reasoning | mlx-reasoning-max) # Qwen3 thinking
+  mlx-reasoning | mlx-reasoning-max | mlx-ornith) # Qwen3 thinking (+ Ornith, same card values)
     printf -- '--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0' ;;
+  mlx-qwen38) # Qwen3.8 thinking: temp 1.0 for this generation
+    printf -- '--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0' ;;
   *) # Qwen instruct / coder (mlx-fast, mlx-coder, mlx-xl)
     printf -- '--temp 0.7 --top-p 0.8 --top-k 20 --min-p 0' ;;
   esac
@@ -632,8 +641,9 @@ run_llama() {
   qwen38-lite)
     # Qwen3.8-27B dense at UD-Q3_K_XL (13.1GB): the small-box cut. On a 12GB
     # card most of it sits in VRAM with a few GB spilling to RAM, so it's the
-    # fastest way to run Qwen3.8 there (a 32GB Mac runs the Q4 'qwen38' instead). Below the >=Q6 coding
-    # floor -- expect more re-rolls than 'qwen38' on edit-heavy agent work.
+    # fastest way to run Qwen3.8 there (a 32GB Mac runs 'qwen38-q5' instead).
+    # Below the >=Q6 coding floor -- expect more re-rolls than 'qwen38' on
+    # edit-heavy agent work.
     HF="unsloth/Qwen3.8-27B-GGUF:UD-Q3_K_XL"
     CTX=16384
     EXTRA="$THINK38"
@@ -646,6 +656,14 @@ run_llama() {
     # and decode is bound by the RAM half (single-digit tok/s).
     HF="unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL"
     CTX=16384 # see 'coder': 16K for reliable agentic tool calls
+    EXTRA="$THINK38"
+    ;;
+  qwen38-q5)
+    # UD-Q5_K_XL (20.9GB): the best Qwen3.8 quant that stays under a 32GB Mac's
+    # default GPU cap (~21GB) -- closer to the >=Q6 coding floor than 'qwen38'
+    # without touching iogpu.wired_limit_mb.
+    HF="unsloth/Qwen3.8-27B-GGUF:UD-Q5_K_XL"
+    CTX=16384
     EXTRA="$THINK38"
     ;;
   qwen38-max)
@@ -666,6 +684,15 @@ run_llama() {
     HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"
     CTX=16384 # full-quality 35B (32GB: tight, raise the wired limit); 16K for tool calls
     EXTRA="$THINK"
+    ;;
+  ornith)
+    # Ornith-1.5-35B-A3B: Qwen3.5-35B-A3B post-trained for agentic coding (MIT),
+    # so the same 3B-active speed class as reasoning-max with stronger SWE/
+    # terminal-agent scores. Thinking model; bartowski imatrix quant (no unsloth
+    # build of 1.5). Its template has enable_thinking but no preserve_thinking
+    # kwarg, so no $THINK here. 21.9GB: tight on 32GB, raise the wired limit.
+    HF="bartowski/Ornith-1.5-35B-A3B-GGUF:Q4_K_M"
+    CTX=16384 # 16K for reliable agentic tool calls (see 'coder')
     ;;
   reasoning-xl | qwen-next)
     HF="unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF:UD-Q3_K_XL"
@@ -796,6 +823,10 @@ run_mlx() {
   # 6-bit twin of mlx-reasoning: ~near-lossless, fits 48GB. The thread's Mac users
   # call 6-bit "near perfect" -- the same quality-over-tok/s call as coder-max.
   mlx-reasoning-max) HF="mlx-community/Qwen3.6-35B-A3B-6bit" ;;
+  # Ornith 1.0 (not 1.5): the only 1.5 MLX builds are bf16/6-bit (too big for
+  # 32GB) or OptiQ, which needs 'import optiq' and won't load in plain mlx-lm.
+  mlx-ornith) HF="mlx-community/Ornith-1.0-35B-4bit" ;;
+  mlx-qwen38) HF="lmstudio-community/Qwen3.8-27B-MLX-5bit" ;;
   mlx-xl) HF="mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit" ;;
   *)
     echo "error: unknown model '$MODEL'" >&2
@@ -865,9 +896,11 @@ coder unsloth/Qwen3.6-27B-GGUF:UD-Q4_K_XL
 coder-max unsloth/Qwen3.6-27B-GGUF:Q6_K
 qwen38-lite unsloth/Qwen3.8-27B-GGUF:UD-Q3_K_XL
 qwen38 unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL
+qwen38-q5 unsloth/Qwen3.8-27B-GGUF:UD-Q5_K_XL
 qwen38-max unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL
 reasoning unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL
 reasoning-max unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M
+ornith bartowski/Ornith-1.5-35B-A3B-GGUF:Q4_K_M
 reasoning-xl unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF:UD-Q3_K_XL
 gemma unsloth/gemma-4-12b-it-GGUF:UD-Q4_K_XL
 gemma-max unsloth/gemma-4-12b-it-GGUF:UD-Q8_K_XL
@@ -878,6 +911,8 @@ mlx-fast mlx-community/Qwen3-4B-Instruct-2507-4bit
 mlx-coder mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit
 mlx-reasoning mlx-community/Qwen3.6-35B-A3B-4bit
 mlx-reasoning-max mlx-community/Qwen3.6-35B-A3B-6bit
+mlx-ornith mlx-community/Ornith-1.0-35B-4bit
+mlx-qwen38 lmstudio-community/Qwen3.8-27B-MLX-5bit
 mlx-xl mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit
 EOF
 }

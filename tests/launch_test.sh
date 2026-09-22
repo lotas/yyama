@@ -88,6 +88,15 @@ has "$out" '-hf unsloth/Qwen3.8-27B-GGUF:UD-Q3_K_XL' qwen38-lite
 has "$out" '--chat-template-kwargs {"preserve_thinking":true,"reasoning_effort":"medium"}' effort
 out=$(run Darwin "$tmp/split" qwen38-max)
 has "$out" '-hf unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL' qwen38-max
+out=$(run Darwin "$tmp/split" qwen38-q5)
+has "$out" '-hf unsloth/Qwen3.8-27B-GGUF:UD-Q5_K_XL' qwen38-q5
+has "$out" '--chat-template-kwargs {"preserve_thinking":true}' qwen38-q5
+
+# 5b. Ornith: bartowski repo, 16K ctx, and no preserve_thinking (its template lacks it).
+out=$(run Darwin "$tmp/split" ornith)
+has "$out" '-hf bartowski/Ornith-1.5-35B-A3B-GGUF:Q4_K_M' ornith
+has "$out" '--ctx-size 16384' ornith
+hasnt "$out" preserve_thinking ornith
 out=$(run Linux "$tmp/split" gemma-xl)
 has "$out" '-hf unsloth/gemma-4-31B-it-GGUF:UD-Q4_K_XL' gemma-xl
 
@@ -116,7 +125,7 @@ printf '%s' "$msg" | grep -q 'brew install llama.cpp' || fail "macOS install hin
 
 # 9. list: every catalog alias appears; the MLX header flags the platform.
 list=$(YYAMA_OS=Linux "$YYAMA" list)
-for a in nano fast coder qwen38-lite qwen38 qwen38-max reasoning-max reasoning-xl gemma gemma-pro gemma-xl vision mtp; do
+for a in nano fast coder qwen38-lite qwen38 qwen38-q5 qwen38-max reasoning-max ornith reasoning-xl gemma gemma-pro gemma-xl vision mtp mlx-ornith mlx-qwen38; do
   printf '%s' "$list" | grep -q " $a " || fail "list missing $a"
 done
 printf '%s' "$list" | grep -q 'Apple Silicon only' || fail "list should flag MLX as macOS-only on Linux"

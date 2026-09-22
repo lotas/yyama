@@ -66,9 +66,11 @@ GPU), a **dense** model drops to single-digit tok/s.
 | `coder-max`     | Qwen3.6-27B **dense**| Q6_K       | ~22 GB  | `~` | `~` | 256K (1M YaRN) |
 | `qwen38-lite`   | Qwen3.8-27B **dense**| UD-Q3_K_XL | 13.1 GB | `+` | `~` | 256K (1M YaRN) |
 | `qwen38`        | Qwen3.8-27B **dense**| UD-Q4_K_XL | 17.6 GB | `+` | `~` | 256K (1M YaRN) |
+| `qwen38-q5`     | Qwen3.8-27B **dense**| UD-Q5_K_XL | 20.9 GB | `+` | `~` | 256K (1M YaRN) |
 | `qwen38-max`    | Qwen3.8-27B **dense**| UD-Q6_K_XL | 25.3 GB | `x` | `~` | 256K (1M YaRN) |
 | `reasoning`     | Qwen3.6-35B-A3B MoE  | UD-Q2_K_XL | 12.3 GB | `+` | `~` | 256K (1M YaRN) |
 | `reasoning-max` | Qwen3.6-35B-A3B MoE  | UD-Q4_K_M  | 22.1 GB | `~` | `~` | 256K (1M YaRN) |
+| `ornith`        | Ornith-1.5-35B-A3B MoE | Q4_K_M   | 21.9 GB | `~` | `~` | 256K (1M YaRN) |
 | `reasoning-xl`  | Qwen3-Next-80B-A3B   | UD-Q3_K_XL | 35.6 GB | `x` | `~` | 256K |
 | `gemma`         | gemma-4-12b-it       | UD-Q4_K_XL | 7.4 GB  | `+` | `+` | 256K |
 | `gemma-max`     | gemma-4-12b-it       | UD-Q8_K_XL | 13.6 GB | `+` | `~` | 256K |
@@ -107,9 +109,18 @@ with `gemma`) and a **`reasoning_effort` dial** (`xhigh` default, then `high`/`m
 cache reuse works exactly as on `coder`. Qwen moved the recommended thinking-mode sampling
 to `temp 1.0 / top_p 0.95 / top_k 20` for this generation, and the preset follows. The
 family here is `qwen38-lite` (UD-Q3_K_XL, the 12 GB-GPU cut: mostly in-VRAM on the card;
-the 32 GB Mac runs the Q4 instead), `qwen38` (UD-Q4_K_XL) and `qwen38-max` (UD-Q6_K_XL, the ≥Q6
-coding floor). The other Qwen3.8 releases don't fit these boxes: `Qwen3.8-Flash-Next` is a
+the 32 GB Mac runs the Q5 instead), `qwen38` (UD-Q4_K_XL), `qwen38-q5` (UD-Q5_K_XL, 20.9 GB —
+the best quant that stays under the 32 GB Mac's default GPU cap) and `qwen38-max` (UD-Q6_K_XL,
+the ≥Q6 coding floor, 48 GB). The other Qwen3.8 releases don't fit these boxes: `Qwen3.8-Flash-Next` is a
 125B-A6B hybrid (111 GB at Q4, 79 GB even at Q2) and the 2.4T flagship is datacenter-only.
+
+**`ornith` is Ornith-1.5-35B-A3B — an agentic coder on the MoE chassis.** It's Qwen3.5-35B-A3B
+post-trained for SWE and terminal-agent work (MIT), so it runs in the same 3B-active speed class
+as `reasoning-max` while scoring higher on the agent benchmarks on its card — the fast alternative
+to the dense `coder`/`qwen38` on the 32 GB Mac. It's a thinking model (sampling `temp 0.6 /
+top_p 0.95 / top_k 20`). There's no unsloth build of 1.5, so the GGUF is bartowski's imatrix
+`Q4_K_M` (21.9 GB, tight: raise the wired limit). Its template has no `preserve_thinking` kwarg,
+so agent-loop cache reuse is weaker than on the Qwen3.6/3.8 aliases. Still experimental here.
 
 `gemma-xl` (gemma-4-31B, dense) is the maximum-quality Gemma 4 — vision, 256K — and fits
 the 32 GB Mac; on the 12 GB card it runs split like the other dense models, so `gemma-pro`
@@ -181,8 +192,8 @@ anything you tweak per-model or per-chat in the UI still wins.
 
 | family | aliases | defaults |
 |---|---|---|
-| Qwen3 thinking | `nano`, `nano-max`, `fast`, `coder`, `coder-max`, `reasoning`, `reasoning-max`, `mlx-reasoning`, `mlx-reasoning-max` | `temp 0.6, top_p 0.95, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
-| Qwen3.8 thinking | `qwen38-lite`, `qwen38`, `qwen38-max` | `temp 1.0, top_p 0.95, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
+| Qwen3 thinking | `nano`, `nano-max`, `fast`, `coder`, `coder-max`, `reasoning`, `reasoning-max`, `ornith`, `mlx-reasoning`, `mlx-reasoning-max`, `mlx-ornith` | `temp 0.6, top_p 0.95, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
+| Qwen3.8 thinking | `qwen38-lite`, `qwen38`, `qwen38-q5`, `qwen38-max`, `mlx-qwen38` | `temp 1.0, top_p 0.95, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
 | Qwen instruct | `reasoning-xl`, `mlx-fast`, `mlx-coder`, `mlx-xl` | `temp 0.7, top_p 0.8, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
 | Gemma | `gemma`, `gemma-max`, `gemma-pro`, `gemma-xl`, `vision`, `mtp`, `mtp-max` | `temp 1.0, top_p 0.95, top_k 64, repetition_penalty 1.1, repetition_context_size 256` |
 
@@ -236,6 +247,8 @@ with `*`.
 | `mlx-fast`      | Qwen3-4B-Instruct-2507   | 4-bit | ~2.4 GB  | snappy **non-thinking** — answers directly (ideal for the chat UI) |
 | `mlx-coder`     | Qwen3-Coder-30B-A3B MoE  | 4-bit | ~17.2 GB | non-thinking coder, 3B active — fast; agentic coding & tool use |
 | `mlx-reasoning` | Qwen3.6-35B-A3B MoE      | 4-bit | ~20.4 GB | frontier reasoner — MLX twin of `reasoning-max` (tight on 32 GB) |
+| `mlx-ornith`    | Ornith-1.0-35B MoE       | 4-bit | ~20.4 GB | agentic coder MoE (tight on 32 GB) — **1.0**, see below |
+| `mlx-qwen38`    | Qwen3.8-27B **dense**    | 5-bit | ~19.4 GB | MLX twin of `qwen38-q5` (thinking; no `YYAMA_EFFORT` dial on MLX) |
 | `mlx-reasoning-max` | Qwen3.6-35B-A3B MoE  | 6-bit | ~26 GB   | same model, near-lossless 6-bit (quality option, 48 GB) |
 | `mlx-xl`        | Qwen3-Next-80B-A3B MoE   | 4-bit | ~44.8 GB | smartest; **tight** on 48 GB (see note) |
 
@@ -243,6 +256,11 @@ with `*`.
 yyama mlx-reasoning             # 35B reasoner: Open WebUI + OpenAI API on :8081
 yyama mlx-xl cli                # 80B MoE, terminal chat
 ```
+
+> **Why `mlx-ornith` is Ornith 1.0.** The Ornith-1.5 MLX builds are either bf16 / 6-bit
+> (69 / 28 GB — too big for 32 GB) or OptiQ mixed-precision, which needs `import optiq` and
+> won't load in plain `mlx-lm`. `mlx-community/Ornith-1.0-35B-4bit` is the plain-MLX build that
+> fits; the GGUF `ornith` is the 1.5.
 
 > **48 GB note:** `mlx-xl` at 4-bit is 44.8 GB and must fit in GPU-wired memory, leaving little
 > headroom. If it OOMs, raise the limit: `sudo sysctl iogpu.wired_limit_mb=44000` (resets on
