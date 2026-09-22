@@ -15,9 +15,9 @@
 #   yyama                    (prints help)
 #
 #   <model>  llama.cpp:  nano | fast | coder | qwen38 | reasoning | gemma | vision | mtp
-#                        (append -max for the 48GB-class quant; reasoning-xl = 80B;
+#                        (append -max for the higher-quality quant; reasoning-xl = 80B;
 #                         coder = Qwen3.6-27B dense; qwen38 = Qwen3.8-27B dense
-#                         (-lite = its 12-16GB cut); gemma-pro = QAT MoE; gemma-xl = 31B)
+#                         (-lite = its 12GB-GPU cut); gemma-pro = QAT MoE; gemma-xl = 31B)
 #            MLX:        mlx-fast | mlx-coder | mlx-reasoning | mlx-xl   (macOS only)
 #                        (mlx-reasoning-max = 6-bit, near-lossless)
 #   [mode]   server (default; Open WebUI :8080, OpenAI API :8081) | cli (terminal chat)
@@ -28,8 +28,8 @@
 #   Run 'yyama config' to write a starter file and see the active settings.
 #
 # Examples:
-#   yyama coder                     # Qwen3.6-27B dense coder + web UI (48GB)
-#   yyama reasoning-max cli         # full-quality 35B MoE, terminal chat (48GB / 12GB GPU+RAM)
+#   yyama coder                     # Qwen3.6-27B dense coder + web UI (32GB)
+#   yyama reasoning-max cli         # full-quality 35B MoE, terminal chat (32GB / 12GB GPU+RAM)
 #   yyama qwen38                    # Qwen3.8-27B: vision + reasoning_effort dial
 #   yyama mlx-coder                 # 30B MoE coder via MLX + Open WebUI
 #   yyama mlx-xl cli                # 80B MoE via MLX, terminal chat (~45GB free)
@@ -349,9 +349,9 @@ mark_mlx() {
   esac
 }
 
-# Fit verdict for the box we're on, in words. $1 = 16GB-Mac code (+ fits,
-# ~ tight, x needs the 48GB Mac); $2 = 12GB-GPU + 64GB-RAM code (v = whole model
-# in VRAM, m = MoE split VRAM+RAM -- experts in RAM, still fast; d = dense split,
+# Fit verdict for the box we're on, in words. $1 = 32GB-Mac code (+ fits,
+# ~ tight -- raise the GPU wired limit, x needs the 48GB Mac); $2 = 12GB-GPU +
+# 64GB-RAM code (v = whole model in VRAM, m = MoE split VRAM+RAM -- experts in RAM, still fast; d = dense split,
 # slow). macOS shows the Mac column, anything else the GPU one.
 fit_word() {
   if [ "$YYAMA_OS" = Darwin ]; then
@@ -382,8 +382,8 @@ list_models() {
   echo "Available models   ('*' = cached in $YYAMA_CACHE)"
   echo
   if [ "$YYAMA_OS" = Darwin ]; then
-    _box="16GB Mac"
-    echo "llama.cpp (GGUF)   fit = on a 16GB Mac: fits / tight / needs the 48GB Mac"
+    _box="32GB Mac"
+    echo "llama.cpp (GGUF)   fit = on a 32GB Mac: fits / tight (raise the wired limit) / needs the 48GB Mac"
   else
     _box="12GB GPU + RAM"
     echo "llama.cpp (GGUF)   fit = on a 12GB GPU + 64GB RAM: in VRAM (fast) / split VRAM+RAM by"
@@ -396,27 +396,29 @@ list_models() {
   row_gguf "*Qwen3.5-4B-UD-Q5_K_XL*.gguf" nano "Qwen3.5-4B" UD-Q5_K_XL 3.25GB + v "256K (1M YaRN)" "tiny tool-caller, thinking + tool calling"
   row_gguf "*Qwen3.5-4B-Q8_0*.gguf" nano-max "Qwen3.5-4B" Q8_0 4.48GB + v "256K (1M YaRN)" "tiny tool-caller, near-lossless"
   row_gguf "*Qwen3-8B-UD-Q5_K_XL*.gguf" fast "Qwen3-8B" UD-Q5_K_XL 5.9GB + v "32K (128K YaRN)" "snappy general model, thinking + tool calling"
-  row_gguf "*Qwen3.6-27B-UD-Q4_K_XL*.gguf" coder "Qwen3.6-27B dense" UD-Q4_K_XL ~16.5GB x d "256K (1M YaRN)" "dense coder (thinking) -- best local coder"
-  row_gguf "*Qwen3.6-27B-Q6_K*.gguf" coder-max "Qwen3.6-27B dense" Q6_K ~22GB x d "256K (1M YaRN)" "dense coder at quality quant (>=Q6)"
-  row_gguf "*Qwen3.8-27B-UD-Q3_K_XL*.gguf" qwen38-lite "Qwen3.8-27B dense" UD-Q3_K_XL 13.1GB '~' d "256K (1M YaRN)" "Qwen3.8 small-box cut: only a few GB spill on 12GB"
-  row_gguf "*Qwen3.8-27B-UD-Q4_K_XL*.gguf" qwen38 "Qwen3.8-27B dense" UD-Q4_K_XL 17.6GB x d "256K (1M YaRN)" "coder successor: vision + reasoning_effort dial"
+  row_gguf "*Qwen3.6-27B-UD-Q4_K_XL*.gguf" coder "Qwen3.6-27B dense" UD-Q4_K_XL ~16.5GB + d "256K (1M YaRN)" "dense coder (thinking) -- best local coder"
+  row_gguf "*Qwen3.6-27B-Q6_K*.gguf" coder-max "Qwen3.6-27B dense" Q6_K ~22GB '~' d "256K (1M YaRN)" "dense coder at quality quant (>=Q6)"
+  row_gguf "*Qwen3.8-27B-UD-Q3_K_XL*.gguf" qwen38-lite "Qwen3.8-27B dense" UD-Q3_K_XL 13.1GB + d "256K (1M YaRN)" "Qwen3.8 small-box cut: only a few GB spill on 12GB"
+  row_gguf "*Qwen3.8-27B-UD-Q4_K_XL*.gguf" qwen38 "Qwen3.8-27B dense" UD-Q4_K_XL 17.6GB + d "256K (1M YaRN)" "coder successor: vision + reasoning_effort dial"
   row_gguf "*Qwen3.8-27B-UD-Q6_K_XL*.gguf" qwen38-max "Qwen3.8-27B dense" UD-Q6_K_XL 25.3GB x d "256K (1M YaRN)" "Qwen3.8 at near-lossless quant (48GB)"
-  row_gguf "*Qwen3.6-35B-A3B-UD-Q2_K_XL*.gguf" reasoning "Qwen3.6-35B-A3B MoE" UD-Q2_K_XL 12.3GB '~' m "256K (1M YaRN)" "frontier reasoning, 16GB-squeezed"
-  row_gguf "*Qwen3.6-35B-A3B-UD-Q4_K_M*.gguf" reasoning-max "Qwen3.6-35B-A3B MoE" UD-Q4_K_M 22.1GB x m "256K (1M YaRN)" "frontier reasoning, full quality"
+  row_gguf "*Qwen3.6-35B-A3B-UD-Q2_K_XL*.gguf" reasoning "Qwen3.6-35B-A3B MoE" UD-Q2_K_XL 12.3GB + m "256K (1M YaRN)" "frontier reasoning, low-RAM Q2 cut"
+  row_gguf "*Qwen3.6-35B-A3B-UD-Q4_K_M*.gguf" reasoning-max "Qwen3.6-35B-A3B MoE" UD-Q4_K_M 22.1GB '~' m "256K (1M YaRN)" "frontier reasoning, full quality"
   row_gguf "*Qwen3-Next-80B-A3B*UD-Q3_K_XL*.gguf" reasoning-xl "Qwen3-Next-80B-A3B" UD-Q3_K_XL 35.6GB x m "256K" "80B MoE, 3B active -- biggest that fits 48GB / 64GB RAM"
   row_gguf "*gemma-4-12b-it-UD-Q4_K_XL*.gguf" gemma "gemma-4-12b-it" UD-Q4_K_XL 7.4GB + v "256K" "balanced multimodal all-rounder"
-  row_gguf "*gemma-4-12b-it-UD-Q8_K_XL*.gguf" gemma-max "gemma-4-12b-it" UD-Q8_K_XL 13.6GB '~' d "256K" "multimodal, near-lossless"
-  row_gguf "*gemma-4-26B-A4B-it-qat*UD-Q4_K_XL*.gguf" gemma-pro "gemma-4-26B-A4B QAT" UD-Q4_K_XL 14.2GB x m "256K" "QAT MoE -- docs/summarize/translate/review"
-  row_gguf "*gemma-4-31B-it-UD-Q4_K_XL*.gguf" gemma-xl "gemma-4-31B-it" UD-Q4_K_XL 18.8GB x d "256K" "biggest Gemma 4: dense, max quality, vision"
+  row_gguf "*gemma-4-12b-it-UD-Q8_K_XL*.gguf" gemma-max "gemma-4-12b-it" UD-Q8_K_XL 13.6GB + d "256K" "multimodal, near-lossless"
+  row_gguf "*gemma-4-26B-A4B-it-qat*UD-Q4_K_XL*.gguf" gemma-pro "gemma-4-26B-A4B QAT" UD-Q4_K_XL 14.2GB + m "256K" "QAT MoE -- docs/summarize/translate/review"
+  row_gguf "*gemma-4-31B-it-UD-Q4_K_XL*.gguf" gemma-xl "gemma-4-31B-it" UD-Q4_K_XL 18.8GB + d "256K" "biggest Gemma 4: dense, max quality, vision"
   row_gguf "*gemma-4-E4B-it-UD-Q4_K_XL*.gguf" vision "gemma-4-E4B-it" UD-Q4_K_XL ~5.1GB + v "128K" "tiny multimodal + tool calling (image/audio in)"
   row_gguf "*gemma-4-12b-it-UD-Q4_K_XL*.gguf" mtp "gemma-4-12b + MTP" UD-Q4_K_XL ~7.9GB + v "256K" "MTP speculative-decoding speed test"
-  row_gguf "*gemma-4-12b-it-UD-Q8_K_XL*.gguf" mtp-max "gemma-4-12b + MTP" UD-Q8_K_XL ~13.5GB '~' d "256K" "MTP speed, near-lossless target"
+  row_gguf "*gemma-4-12b-it-UD-Q8_K_XL*.gguf" mtp-max "gemma-4-12b + MTP" UD-Q8_K_XL ~13.5GB + d "256K" "MTP speed, near-lossless target"
   echo
   if [ "$YYAMA_OS" = Darwin ]; then
-    echo "  Defaults are 16GB-safe. For the full window:  YYAMA_CTX=max yyama <model>"
-    echo "  On 16GB pair it with  YYAMA_KV=q8_0  so the larger KV cache still fits."
+    echo "  Defaults are 32GB-safe. For the full window:  YYAMA_CTX=max yyama <model>"
+    echo "  On 32GB pair it with  YYAMA_KV=q8_0  so the larger KV cache still fits."
+    echo "  'tight' rows exceed macOS's default GPU cap (~2/3 of RAM, ~21GB); raise it with"
+    echo "  sudo sysctl iogpu.wired_limit_mb=26000   (resets on reboot)."
     echo
-    echo "MLX  (mlx-lm via uvx; sizes/speed are for an M4 Pro 48GB)"
+    echo "MLX  (mlx-lm via uvx; 32GB Mac: mlx-fast/mlx-coder fit, mlx-reasoning tight, rest 48GB)"
   else
     echo "  Sweet spot on a 12GB card: the MoE rows (reasoning-max, gemma-pro, reasoning-xl) --"
     echo "  experts live in RAM, attention on the GPU. Dense 'split' rows run, but slowly."
@@ -611,12 +613,12 @@ run_llama() {
   coder)
     # Qwen3.6-27B DENSE: the community's preferred local coder. Dense beats the
     # same-era 35B-A3B MoE on coding (a MoE's quality tracks ~sqrt(total*active)
-    # params, so 35B-A3B ~= a ~19B dense), at the cost of speed. 48GB-class.
+    # params, so 35B-A3B ~= a ~19B dense), at the cost of speed. Fits 32GB.
     HF="unsloth/Qwen3.6-27B-GGUF:UD-Q4_K_XL"
     # 16K, not 8K: agentic tool use is the #1 reliability complaint with local
     # models (hallucinated/truncated JSON tool calls), and a too-small window is a
     # prime cause -- the system prompt + tool schemas + a few turns blow past 8K
-    # fast. This model is 48GB-class anyway, so the extra KV is affordable.
+    # fast. The 27B's hybrid attention keeps the extra KV cheap even on 32GB.
     CTX=16384
     EXTRA="$THINK"
     ;;
@@ -628,9 +630,9 @@ run_llama() {
     EXTRA="$THINK"
     ;;
   qwen38-lite)
-    # Qwen3.8-27B dense at UD-Q3_K_XL (13.1GB): the small-box cut. Tight on the
-    # 16GB mini; on a 12GB card most of it sits in VRAM with a few GB spilling
-    # to RAM, so it's the fastest way to run Qwen3.8 there. Below the >=Q6 coding
+    # Qwen3.8-27B dense at UD-Q3_K_XL (13.1GB): the small-box cut. On a 12GB
+    # card most of it sits in VRAM with a few GB spilling to RAM, so it's the
+    # fastest way to run Qwen3.8 there (a 32GB Mac runs the Q4 'qwen38' instead). Below the >=Q6 coding
     # floor -- expect more re-rolls than 'qwen38' on edit-heavy agent work.
     HF="unsloth/Qwen3.8-27B-GGUF:UD-Q3_K_XL"
     CTX=16384
@@ -639,8 +641,8 @@ run_llama() {
   qwen38)
     # Qwen3.8-27B DENSE: the successor to the Qwen3.6-27B 'coder' -- same size
     # and shape, plus native vision (image/video in, projector auto-fetched) and
-    # a reasoning_effort dial (YYAMA_EFFORT). Thinking mode by default. 48GB-
-    # class on a Mac; on a 12GB GPU + 64GB RAM --fit splits it about half/half
+    # a reasoning_effort dial (YYAMA_EFFORT). Thinking mode by default. Fits a
+    # 32GB Mac; on a 12GB GPU + 64GB RAM --fit splits it about half/half
     # and decode is bound by the RAM half (single-digit tok/s).
     HF="unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL"
     CTX=16384 # see 'coder': 16K for reliable agentic tool calls
@@ -654,15 +656,15 @@ run_llama() {
     ;;
   reasoning | qwen36 | qwen)
     HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL"
-    # stays 8K (unlike coder/reasoning-max): this is the 16GB-squeezed quant, and
-    # 16K of KV would push it over. Use 'reasoning-max' on a 48GB box for agentic
-    # tool work, or YYAMA_CTX=16384 (+ YYAMA_KV=q8_0) if you have the headroom.
+    # stays 8K (unlike coder/reasoning-max): this is the low-RAM Q2 cut. Every
+    # box here now runs 'reasoning-max' (32GB Mac, 12GB GPU + RAM) -- prefer it for
+    # agentic tool work; keep this for when RAM is taken by something else.
     CTX=8192
     EXTRA="$THINK"
     ;;
   reasoning-max)
     HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"
-    CTX=16384 # full-quality 35B (48GB-class); 16K for reliable agentic tool calls
+    CTX=16384 # full-quality 35B (32GB: tight, raise the wired limit); 16K for tool calls
     EXTRA="$THINK"
     ;;
   reasoning-xl | qwen-next)
@@ -685,7 +687,7 @@ run_llama() {
     CTX=8192
     ;;
   gemma-xl)
-    # Gemma-4-31B dense: the maximum-quality Gemma 4 (vision, 256K). 48GB-class;
+    # Gemma-4-31B dense: the maximum-quality Gemma 4 (vision, 256K). Fits 32GB;
     # on a 12GB card it splits VRAM+RAM like the other dense models -- gemma-pro
     # (the 4B-active MoE) is the fast Gemma there, this is the smart one.
     HF="unsloth/gemma-4-31B-it-GGUF:UD-Q4_K_XL"
@@ -717,7 +719,7 @@ run_llama() {
   # model's full trained window (n_ctx_train) straight from the GGUF -- so it stays
   # correct as models change, without hard-coding token counts here.
   case "$YYAMA_CTX" in
-  "") ;; # unset: keep the 16GB-safe per-model default
+  "") ;; # unset: keep the 32GB-safe per-model default
   max | full) CTX=0 ;;
   *) CTX="$YYAMA_CTX" ;; # explicit token count
   esac

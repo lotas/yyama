@@ -6,7 +6,7 @@ Silicon **and Linux + NVIDIA**, across two backends behind **one command**:
 Linux) for the plain aliases, and [MLX](https://github.com/ml-explore/mlx) (`mlx-lm`
 via `uvx`, Apple Silicon only) for aliases prefixed `mlx-`. One command picks the
 model, quant, backend, and sane flags; a per-machine config file tunes it for the box
-you're on (here: a 16 GB M4 mini for daily use, a 48 GB M4 Pro for the heavy quants,
+you're on (here: a 32 GB M6 Mac for daily use, a 48 GB M4 Pro for the heavy quants,
 and a Ryzen 7800X3D / 64 GB / RTX 4070 Super 12 GB Linux desktop — see
 [Linux / NVIDIA](#linux--nvidia-cuda)).
 
@@ -36,13 +36,13 @@ yyama config    # create / show ~/.config/yyama.conf
 yyama           # help
 ```
 
-- `<model>` — an alias from the tables below. Plain aliases run on llama.cpp (append `-max` for the 48 GB-class quant); `mlx-*` aliases run on MLX (Apple Silicon only — they refuse to start elsewhere).
+- `<model>` — an alias from the tables below. Plain aliases run on llama.cpp (append `-max` for the higher-quality quant); `mlx-*` aliases run on MLX (Apple Silicon only — they refuse to start elsewhere).
 - `[mode]` — `server` (default) or `cli` (terminal chat). In `server` mode, **Open WebUI** opens at <http://localhost:8080> in front of the backend's OpenAI API on `:8081` (see [Web UI](#web-ui)); `YYAMA_WEBUI=0` opts out to the native path.
 - Anything after that is passed straight through to the selected backend (`llama.cpp` or `mlx_lm`).
 
 ```sh
-yyama coder                                # Qwen3.6-27B dense coder + web UI (48 GB)
-yyama reasoning-max cli                    # full-quality 35B MoE, terminal chat (48 GB / 12 GB GPU + RAM)
+yyama coder                                # Qwen3.6-27B dense coder + web UI (32 GB)
+yyama reasoning-max cli                    # full-quality 35B MoE, terminal chat (32 GB / 12 GB GPU + RAM)
 yyama qwen38                               # Qwen3.8-27B: vision + reasoning_effort dial
 yyama mlx-coder                            # 30B MoE coder via MLX + Open WebUI
 YYAMA_CTX=max YYAMA_KV=q8_0 yyama gemma     # full native context, KV-quantized
@@ -51,31 +51,32 @@ YYAMA_EFFORT=medium yyama qwen38           # dial Qwen3.8's thinking down for ag
 
 ## Models
 
-Two fit columns. **16 GB** (Mac mini): `+` fits · `~` tight · `x` needs the 48 GB Mac.
+Two fit columns. **32 GB** (M6 Mac): `+` fits · `~` tight — over macOS's default GPU cap
+(~⅔ of RAM, ≈21 GB), so raise the wired limit (see [Tuning notes](#tuning-notes-apple-silicon)) · `x` needs the 48 GB Mac.
 **12 GB GPU** (RTX 4070 Super + 64 GB RAM, Linux): `+` whole model in VRAM · `~` split
 VRAM+RAM by `--fit` — a **MoE** stays fast that way (experts in RAM, attention on the
 GPU), a **dense** model drops to single-digit tok/s.
 
-| alias | model | quant | size | 16 GB | 12 GB GPU | native context |
+| alias | model | quant | size | 32 GB | 12 GB GPU | native context |
 |---|---|---|---|:---:|:---:|---|
 | `nano`          | Qwen3.5-4B            | UD-Q5_K_XL | 3.25 GB | `+` | `+` | 256K (1M YaRN) |
 | `nano-max`      | Qwen3.5-4B            | Q8_0       | 4.48 GB | `+` | `+` | 256K (1M YaRN) |
 | `fast`          | Qwen3-8B              | UD-Q5_K_XL | 5.9 GB  | `+` | `+` | 32K (128K YaRN) |
-| `coder`         | Qwen3.6-27B **dense**| UD-Q4_K_XL | ~16.5 GB| `x` | `~` | 256K (1M YaRN) |
-| `coder-max`     | Qwen3.6-27B **dense**| Q6_K       | ~22 GB  | `x` | `~` | 256K (1M YaRN) |
-| `qwen38-lite`   | Qwen3.8-27B **dense**| UD-Q3_K_XL | 13.1 GB | `~` | `~` | 256K (1M YaRN) |
-| `qwen38`        | Qwen3.8-27B **dense**| UD-Q4_K_XL | 17.6 GB | `x` | `~` | 256K (1M YaRN) |
+| `coder`         | Qwen3.6-27B **dense**| UD-Q4_K_XL | ~16.5 GB| `+` | `~` | 256K (1M YaRN) |
+| `coder-max`     | Qwen3.6-27B **dense**| Q6_K       | ~22 GB  | `~` | `~` | 256K (1M YaRN) |
+| `qwen38-lite`   | Qwen3.8-27B **dense**| UD-Q3_K_XL | 13.1 GB | `+` | `~` | 256K (1M YaRN) |
+| `qwen38`        | Qwen3.8-27B **dense**| UD-Q4_K_XL | 17.6 GB | `+` | `~` | 256K (1M YaRN) |
 | `qwen38-max`    | Qwen3.8-27B **dense**| UD-Q6_K_XL | 25.3 GB | `x` | `~` | 256K (1M YaRN) |
-| `reasoning`     | Qwen3.6-35B-A3B MoE  | UD-Q2_K_XL | 12.3 GB | `~` | `~` | 256K (1M YaRN) |
-| `reasoning-max` | Qwen3.6-35B-A3B MoE  | UD-Q4_K_M  | 22.1 GB | `x` | `~` | 256K (1M YaRN) |
+| `reasoning`     | Qwen3.6-35B-A3B MoE  | UD-Q2_K_XL | 12.3 GB | `+` | `~` | 256K (1M YaRN) |
+| `reasoning-max` | Qwen3.6-35B-A3B MoE  | UD-Q4_K_M  | 22.1 GB | `~` | `~` | 256K (1M YaRN) |
 | `reasoning-xl`  | Qwen3-Next-80B-A3B   | UD-Q3_K_XL | 35.6 GB | `x` | `~` | 256K |
 | `gemma`         | gemma-4-12b-it       | UD-Q4_K_XL | 7.4 GB  | `+` | `+` | 256K |
-| `gemma-max`     | gemma-4-12b-it       | UD-Q8_K_XL | 13.6 GB | `~` | `~` | 256K |
-| `gemma-pro`     | gemma-4-26B-A4B QAT  | UD-Q4_K_XL | 14.2 GB | `x` | `~` | 256K |
-| `gemma-xl`      | gemma-4-31B-it **dense** | UD-Q4_K_XL | 18.8 GB | `x` | `~` | 256K |
+| `gemma-max`     | gemma-4-12b-it       | UD-Q8_K_XL | 13.6 GB | `+` | `~` | 256K |
+| `gemma-pro`     | gemma-4-26B-A4B QAT  | UD-Q4_K_XL | 14.2 GB | `+` | `~` | 256K |
+| `gemma-xl`      | gemma-4-31B-it **dense** | UD-Q4_K_XL | 18.8 GB | `+` | `~` | 256K |
 | `vision`        | gemma-4-E4B-it       | UD-Q4_K_XL | ~5.1 GB | `+` | `+` | 128K |
 | `mtp`           | gemma-4-12b-it + MTP | UD-Q4_K_XL | ~7.9 GB | `+` | `+` | 256K |
-| `mtp-max`       | gemma-4-12b-it + MTP | UD-Q8_K_XL | ~13.5 GB| `~` | `~` | 256K |
+| `mtp-max`       | gemma-4-12b-it + MTP | UD-Q8_K_XL | ~13.5 GB| `+` | `~` | 256K |
 
 `nano` (Qwen3.5-4B) is the smallest all-round **tool-caller** (with thinking); `vision`
 (gemma-4-E4B) is a tiny multimodal model that also takes **image/audio** input — handy
@@ -95,9 +96,9 @@ Reach for `reasoning`/`mlx-coder` (MoE) when you want speed over peak quality. `
 near-`bf16` quality at 4-bit, and the 4B-active MoE is fast for docs, summaries, translation,
 and code review.
 
-These dense coders are 48 GB-class. On a 16 GB box there isn't a great *dedicated* coder
-(sub-30B dense isn't worth much for code); lean on the squeezed `reasoning` MoE, the MLX
-`mlx-coder`, or a frontier model for the heavy lifting and a local model for the rest.
+On the 32 GB Mac the Q4 dense coders (`coder`, `qwen38`) fit with room for a 16K window;
+the ≥Q6 `coder-max` (22 GB) is tight — raise the wired limit first — and `qwen38-max`
+(25.3 GB) is 48 GB-only. For speed over peak quality, `mlx-coder` (MoE) is the fast one.
 
 **`qwen38` is Qwen3.8-27B — the `coder`'s successor.** Same 27B dense shape, 256K native
 (1M YaRN), but it adds **native vision** (image/video in — the projector is auto-fetched, as
@@ -105,13 +106,13 @@ with `gemma`) and a **`reasoning_effort` dial** (`xhigh` default, then `high`/`m
 `none`) that `yyama` exposes as `YYAMA_EFFORT`. It keeps `preserve_thinking`, so agent-loop
 cache reuse works exactly as on `coder`. Qwen moved the recommended thinking-mode sampling
 to `temp 1.0 / top_p 0.95 / top_k 20` for this generation, and the preset follows. The
-family here is `qwen38-lite` (UD-Q3_K_XL, the 12–16 GB cut: tight on the mini, mostly
-in-VRAM on the 12 GB card), `qwen38` (UD-Q4_K_XL) and `qwen38-max` (UD-Q6_K_XL, the ≥Q6
+family here is `qwen38-lite` (UD-Q3_K_XL, the 12 GB-GPU cut: mostly in-VRAM on the card;
+the 32 GB Mac runs the Q4 instead), `qwen38` (UD-Q4_K_XL) and `qwen38-max` (UD-Q6_K_XL, the ≥Q6
 coding floor). The other Qwen3.8 releases don't fit these boxes: `Qwen3.8-Flash-Next` is a
 125B-A6B hybrid (111 GB at Q4, 79 GB even at Q2) and the 2.4T flagship is datacenter-only.
 
-`gemma-xl` (gemma-4-31B, dense) is the maximum-quality Gemma 4 — vision, 256K — for the
-48 GB Mac; on the 12 GB card it runs split like the other dense models, so `gemma-pro`
+`gemma-xl` (gemma-4-31B, dense) is the maximum-quality Gemma 4 — vision, 256K — and fits
+the 32 GB Mac; on the 12 GB card it runs split like the other dense models, so `gemma-pro`
 (the 4B-active MoE) stays the *fast* Gemma there and `gemma-xl` the smart one.
 
 > **Quant floor for coding.** Don't run a coder below ~`Q6` if you can fit it. Low quants
@@ -119,14 +120,14 @@ coding floor). The other Qwen3.8 releases don't fit these boxes: `Qwen3.8-Flash-
 > the slightly slower decode of a higher quant. `coder-max` (`Q6_K`) exists for this — what
 > you optimize is task-completion time, not tokens/sec.
 
-Defaults use a conservative 8–16K context so they're safe on 16 GB. The agentic
+Defaults use a conservative 8–16K context so they're safe on 32 GB. The agentic
 tool-callers (`coder`, `coder-max`, `reasoning-max`) default to **16K**, not 8K:
 unreliable tool calls — hallucinated or truncated JSON — are the single most common
 local-model complaint, and a window that the system prompt + tool schemas + a couple of
-turns overflow is a prime cause. The 16 GB-squeezed `reasoning` (Q2) stays at 8K so it
-still fits; bump it with `YYAMA_CTX=16384 YYAMA_KV=q8_0` if you have the headroom. Run
-any model at its full trained window with `YYAMA_CTX=max` (on the mini pair it with
-`YYAMA_KV=q8_0` so the larger KV cache still fits).
+turns overflow is a prime cause. The low-RAM `reasoning` (Q2) cut stays at 8K; every box
+here now runs `reasoning-max`, so prefer that for tool work. Run any model at its full
+trained window with `YYAMA_CTX=max` (on the 32 GB Mac pair it with `YYAMA_KV=q8_0` so the
+larger KV cache still fits).
 
 > **Sizing it on your hardware.** [llmcheck.net/benchmarks](https://llmcheck.net/benchmarks)
 > compares tok/s across Mac/GPU configs and model sizes — a quick reality check for "what
@@ -224,7 +225,7 @@ Models download into the **same shared cache** (`YYAMA_CACHE`) in the standard H
 with `*`.
 
 > **Answers truncated mid-sentence / thinking model shows the drop-down but no answer?**
-> 1. **Token cap (most common).** `mlx_lm.server`'s built-in default is only **512** `max_tokens`, so when a client omits the limit the answer is cut off at 512 (a thinking model can even spend the whole budget thinking and emit nothing — "Thought for Ns" then silence). `yyama` now passes `--max-tokens` server-side (default **16384**) for MLX models, so this is fixed regardless of what the UI sends. It's an output ceiling, not a preallocation — the KV cache grows lazily, so a high value costs nothing until an answer is actually that long. The default is safe on 16 GB (with `mlx-fast`) and 48 GB alike; lower it (`MLX_MAX_TOKENS=8192 yyama mlx-xl`) only on a tight 48 GB box where the 80B weights leave little headroom. Don't rely on Open WebUI's **Max Tokens** field: it isn't always sent, which is why the server default matters.
+> 1. **Token cap (most common).** `mlx_lm.server`'s built-in default is only **512** `max_tokens`, so when a client omits the limit the answer is cut off at 512 (a thinking model can even spend the whole budget thinking and emit nothing — "Thought for Ns" then silence). `yyama` now passes `--max-tokens` server-side (default **16384**) for MLX models, so this is fixed regardless of what the UI sends. It's an output ceiling, not a preallocation — the KV cache grows lazily, so a high value costs nothing until an answer is actually that long. The default is safe on 32 GB and 48 GB alike; lower it (`MLX_MAX_TOKENS=8192 yyama mlx-xl`) only on a tight 48 GB box where the 80B weights leave little headroom. Don't rely on Open WebUI's **Max Tokens** field: it isn't always sent, which is why the server default matters.
 > 2. **Greedy decoding → endless loops.** `mlx_lm.server` defaults to **temperature 0** (and all penalties off) whenever the client under-specifies sampling — the classic cause of a model spiraling into repeated lines (e.g. emitting `new Platform(...)` forever). `yyama` now passes a **server-side sampling floor** (`--temp/--top-p/--top-k/--min-p`, per model family) to `mlx_lm.server`, so it's never silently greedy regardless of the client (Open WebUI, a coding harness, or raw `curl`). Override it with `MLX_SAMPLING` (raw flags), or `MLX_SAMPLING=' '` to disable.
 > 3. **Repetition penalty (the real loop-killer).** Temperature/top-p/top-k alone can't break a degenerate loop — once a pattern dominates, only a penalty on already-emitted tokens helps. `mlx_lm.server` reads `repetition_penalty` **per request only** (no CLI flag), and — critically — its `repetition_context_size` default is just **20 tokens**, far too small to catch a multi-line loop. `yyama` puts `repetition_penalty 1.1` + `repetition_context_size 256` in Open WebUI's sampling defaults so the chat path delivers them; **coding harnesses / raw API callers should send the same in each request.** Empirically (Qwen3-Coder-30B, a "make a platformer" prompt) this cut the longest repeated run from 32 lines to 4 and let the model finish cleanly; bump to `1.3` for a stubborn loop.
 >
@@ -234,7 +235,7 @@ with `*`.
 |---|---|---|---|---|
 | `mlx-fast`      | Qwen3-4B-Instruct-2507   | 4-bit | ~2.4 GB  | snappy **non-thinking** — answers directly (ideal for the chat UI) |
 | `mlx-coder`     | Qwen3-Coder-30B-A3B MoE  | 4-bit | ~17.2 GB | non-thinking coder, 3B active — fast; agentic coding & tool use |
-| `mlx-reasoning` | Qwen3.6-35B-A3B MoE      | 4-bit | ~20.4 GB | frontier reasoner — MLX twin of `reasoning-max` |
+| `mlx-reasoning` | Qwen3.6-35B-A3B MoE      | 4-bit | ~20.4 GB | frontier reasoner — MLX twin of `reasoning-max` (tight on 32 GB) |
 | `mlx-reasoning-max` | Qwen3.6-35B-A3B MoE  | 6-bit | ~26 GB   | same model, near-lossless 6-bit (quality option, 48 GB) |
 | `mlx-xl`        | Qwen3-Next-80B-A3B MoE   | 4-bit | ~44.8 GB | smartest; **tight** on 48 GB (see note) |
 
@@ -277,7 +278,7 @@ digits tok/s. That's the whole logic of the `12 GB GPU` column:
 - **Fully in VRAM, fast:** `nano`, `fast`, `gemma`, `vision`, `mtp` — the everyday set.
 - **MoE, experts in RAM, still fast:** `reasoning-max` (35B-A3B), `gemma-pro` (26B-A4B QAT),
   `reasoning-xl` (80B-A3B, 35.6 GB — fits the 64 GB comfortably). On this box there's no
-  reason to run the 16 GB-squeezed `reasoning` (Q2): the Q4 `reasoning-max` costs nothing extra.
+  reason to run the low-RAM `reasoning` (Q2) cut: the Q4 `reasoning-max` costs nothing extra.
 - **Dense, split, slow but strong:** `qwen38-lite` (13.1 GB — only a couple of GB spill, so
   it's the fastest Qwen3.8 here), `qwen38`, `coder`, `gemma-xl`. Use them when quality
   matters more than latency, or as the "implement" half of a plan-with-frontier workflow.
@@ -343,7 +344,7 @@ client.chat.completions.create(model="local", messages=[{"role": "user", "conten
 ```
 
 Set `YYAMA_NOMM=1` when you want **text-only** use and would rather reclaim the
-projector's RAM (e.g. a coding agent on the 16 GB mini). Leave it unset to keep vision on.
+projector's RAM (e.g. a coding agent next to a big dense model on the 32 GB Mac). Leave it unset to keep vision on.
 One catch: `llama-server` **disables `--cache-reuse` whenever a projector is loaded**
 (`cache_reuse is not supported by multimodal`), and `-hf` auto-loads the projector for every
 model that ships one (`nano`, `gemma`, `qwen38`, …). So for an agent loop that depends on
@@ -413,7 +414,7 @@ Shared:
 |---|---|---|
 | `YYAMA_CACHE` | `~/.cache/yyama` | shared model cache for both backends (GGUF **and** MLX); both use the HuggingFace `models--org--name/` layout, so one dir holds everything |
 | `YYAMA_HOST`  | `0.0.0.0`           | server bind address (`127.0.0.1` = localhost only) |
-| `THREADS`     | `8`                 | CPU threads (physical cores: right for both the M4 Pro and the 8-core 7800X3D) |
+| `THREADS`     | `8`                 | CPU threads (physical cores; set it per box in the config — 8 suits the 8-core 7800X3D) |
 
 Front-end / ports (both backends):
 
@@ -464,13 +465,13 @@ mv ~/.cache/llama.cpp/models--*        ~/.cache/yyama/   # GGUFs
 mv ~/.cache/huggingface/hub/models--*  ~/.cache/yyama/   # MLX repos
 ```
 
-## Tuning notes (M4)
+## Tuning notes (Apple Silicon)
 
 (The Linux/CUDA equivalents live in [Linux / NVIDIA](#linux--nvidia-cuda).)
 
 - **`--flash-attn`** keeps KV-cache growth in check as conversations get longer.
 - **`--mlock`** pins weights in RAM so macOS doesn't page the model out under memory
-  pressure — essential on the 16 GB box.
+  pressure — essential when a model fills most of the 32 GB.
 - **`--no-context-shift`** (server mode) makes a full window an error instead of a silent
   slide — with agents you want to notice and compact, not degrade quietly mid-task.
 - **`--cache-reuse` + `preserve_thinking`** make repeat-prefix requests cheap *and* keep the
@@ -479,5 +480,6 @@ mv ~/.cache/huggingface/hub/models--*  ~/.cache/yyama/   # MLX repos
   `f16`; quantizing K is what breaks tool-call JSON and triggers loops.
 - **Quant for coding:** prefer `≥ Q6` (`coder-max`). Lower quants loop and botch edits, and
   the re-rolls cost more wall-clock than the slower decode of a higher quant.
-- On 16 GB, if a large context bumps the default Metal GPU cap, raise the wired limit:
-  `sudo sysctl iogpu.wired_limit_mb=13000`.
+- On 32 GB, macOS caps GPU-wired memory at ~⅔ of RAM (≈21 GB). For the `~` rows
+  (`coder-max`, `reasoning-max`, `mlx-reasoning`) or a big context, raise it:
+  `sudo sysctl iogpu.wired_limit_mb=26000` (resets on reboot; leaves ~6 GB for macOS).
