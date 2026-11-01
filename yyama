@@ -24,6 +24,8 @@
 #                        mlx-xl   (macOS only; mlx-reasoning-max = 6-bit, near-lossless)
 #   [mode]   server (default; Open WebUI :8080, OpenAI API :8081) | cli (terminal chat)
 #            (YYAMA_WEBUI=0 -> llama's own built-in UI, or MLX API-only)
+#   context  llama.cpp aliases launch with an 8K/16K window ('ctx' in 'yyama list');
+#            override per launch with YYAMA_CTX=<tokens> or YYAMA_CTX=max
 #
 # Config (per machine): ~/.config/yyama.conf (override path with $YYAMA_CONFIG).
 #   Precedence: environment variable > config file > built-in default.
@@ -371,11 +373,41 @@ fit_word() {
   fi
 }
 
+# Default llama.cpp context window (tokens) per alias -- the single source for
+# both run_llama (--ctx-size) and the 'ctx' column of 'yyama list'. These are
+# 32GB-safe, NOT the model's trained window; YYAMA_CTX overrides them.
+#   16K: the agentic models. Tool use is the #1 reliability complaint with local
+#        models (hallucinated/truncated JSON tool calls) and a too-small window is
+#        a prime cause -- system prompt + tool schemas + a few turns blow past 8K
+#        fast. The 27B's hybrid attention keeps the extra KV cheap even on 32GB.
+#   8K:  everything else. 'reasoning' stays 8K on purpose: it's the low-RAM Q2
+#        cut -- prefer 'reasoning-max' for agentic tool work.
+default_ctx() {
+  case "$1" in
+  nano | nano-max | fast | small | coder | coder-max | qwen38-lite | qwen38 | qwen38-q5 | qwen38-max | reasoning-max | ornith)
+    echo 16384 ;;
+  *) echo 8192 ;;
+  esac
+}
+
+# The window a launch of alias $1 will actually get, short form: the YYAMA_CTX
+# override if set ('max' / N), else the alias default. 16384 -> 16K.
+ctx_label() {
+  case "$YYAMA_CTX" in
+  max | full) printf 'max' ;;
+  "") _c=$(default_ctx "$1") ;;
+  *) _c="$YYAMA_CTX" ;;
+  esac
+  [ -n "${_c:-}" ] || return 0
+  if [ $((_c % 1024)) -eq 0 ]; then printf '%sK' $((_c / 1024)); else printf '%s' "$_c"; fi
+  _c=
+}
+
 # llama.cpp catalog row: $1 cache glob, $2 alias, $3 model, $4 quant, $5 size,
 # $6 Mac fit code, $7 GPU fit code, $8 native context, $9 notes.
 row_gguf() {
-  printf "  %s %-14s %-20s %-11s %8s  %-20s %-22s %s\n" \
-    "$(mark_gguf "$1")" "$2" "$3" "$4" "$5" "$(fit_word "$6" "$7")" "$8" "$9"
+  printf "  %s %-14s %-20s %-11s %8s  %-20s %-5s %-16s %s\n" \
+    "$(mark_gguf "$1")" "$2" "$3" "$4" "$5" "$(fit_word "$6" "$7")" "$(ctx_label "$2")" "$8" "$9"
 }
 # MLX catalog row: $1 alias, $2 repo, $3 size, $4 description.
 row_mlx() { printf "  %s %-17s %-46s %-8s %s\n" "$(mark_mlx "$2")" "$1" "$2" "$3" "$4"; }
@@ -391,10 +423,16 @@ list_models() {
     echo "llama.cpp (GGUF)   fit = on a 12GB GPU + 64GB RAM: in VRAM (fast) / split VRAM+RAM by"
     echo "                   llama.cpp's --fit (a MoE stays fast, a dense model gets slow)"
   fi
-  echo "                   context = full trained window; run it with  YYAMA_CTX=max"
+  if [ -n "$YYAMA_CTX" ]; then
+    echo "                   ctx    = window a launch gets now (YYAMA_CTX=$YYAMA_CTX overrides the defaults)"
+  else
+    echo "                   ctx    = window a launch gets (prompt + history + reply); override with"
+    echo "                            YYAMA_CTX=<tokens> (e.g. 65536) or YYAMA_CTX=max, or set it in yyama.conf"
+  fi
+  echo "                   native = model's full trained window (what YYAMA_CTX=max loads)"
   echo
-  printf "    %-14s %-20s %-11s %8s  %-20s %-22s %s\n" alias model quant size "$_box" context notes
-  printf "    %-14s %-20s %-11s %8s  %-20s %-22s %s\n" ----- ----- ----- ---- "--------------" ------- -----
+  printf "    %-14s %-20s %-11s %8s  %-20s %-5s %-16s %s\n" alias model quant size "$_box" ctx native notes
+  printf "    %-14s %-20s %-11s %8s  %-20s %-5s %-16s %s\n" ----- ----- ----- ---- "--------------" --- ------ -----
   row_gguf "*Qwen3.5-4B-UD-Q5_K_XL*.gguf" nano "Qwen3.5-4B" UD-Q5_K_XL 3.25GB + v "256K (1M YaRN)" "tiny tool-caller, thinking + tool calling"
   row_gguf "*Qwen3.5-4B-Q8_0*.gguf" nano-max "Qwen3.5-4B" Q8_0 4.48GB + v "256K (1M YaRN)" "tiny tool-caller, near-lossless"
   row_gguf "*Qwen3-8B-UD-Q5_K_XL*.gguf" fast "Qwen3-8B" UD-Q5_K_XL 5.9GB + v "32K (128K YaRN)" "snappy general model, thinking + tool calling"
@@ -417,7 +455,7 @@ list_models() {
   row_gguf "*gemma-4-12b-it-UD-Q8_K_XL*.gguf" mtp-max "gemma-4-12b + MTP" UD-Q8_K_XL ~13.5GB + d "256K" "MTP speed, near-lossless target"
   echo
   if [ "$YYAMA_OS" = Darwin ]; then
-    echo "  Defaults are 32GB-safe. For the full window:  YYAMA_CTX=max yyama <model>"
+    echo "  ctx defaults are 32GB-safe. Bigger window:  YYAMA_CTX=65536 yyama <model>  (or =max)"
     echo "  On 32GB pair it with  YYAMA_KV=q8_0  so the larger KV cache still fits."
     echo "  'tight' rows exceed macOS's default GPU cap (~2/3 of RAM, ~21GB); raise it with"
     echo "  sudo sysctl iogpu.wired_limit_mb=26000   (resets on reboot)."
@@ -427,6 +465,7 @@ list_models() {
     echo "  Sweet spot on a 12GB card: the MoE rows (reasoning-max, gemma-pro, reasoning-xl) --"
     echo "  experts live in RAM, attention on the GPU. Dense 'split' rows run, but slowly."
     echo "  If --fit guesses wrong on a MoE:  YYAMA_CPU_MOE=all yyama <model>"
+    echo "  Bigger window than ctx:  YYAMA_CTX=65536 yyama <model>  (or =max; add YYAMA_KV=q8_0)"
     echo
     echo "MLX  (Apple Silicon only -- these aliases won't run on $YYAMA_OS)"
   fi
@@ -439,6 +478,8 @@ list_models() {
   row_mlx mlx-reasoning-max "mlx-community/Qwen3.6-35B-A3B-6bit" "~26GB" "same model at 6-bit -- near-lossless quality option (48GB)"
   row_mlx mlx-xl "mlx-community/Qwen3-Next-80B-A3B-Instruct-4bit" "~44.8GB" "80B MoE, 3B active -- smartest; TIGHT on 48GB (see note)"
   echo
+  echo "  ctx: MLX has no fixed window -- input is bounded by the model and free RAM (YYAMA_CTX"
+  echo "       doesn't apply); replies are capped at MLX_MAX_TOKENS=$MLX_MAX_TOKENS tokens."
   echo "  NOTE: 'mlx-xl' (44.8GB) leaves little headroom on a 48GB box. If it OOMs, raise the"
   echo "        GPU wired limit:  sudo sysctl iogpu.wired_limit_mb=44000   (resets on reboot)."
 }
@@ -609,33 +650,24 @@ run_llama() {
   case "$MODEL" in
   nano)
     HF="unsloth/Qwen3.5-4B-GGUF:UD-Q5_K_XL"
-    CTX=16384
     ;;
   nano-max)
     HF="unsloth/Qwen3.5-4B-GGUF:Q8_0"
-    CTX=16384
     ;;
   fast | small)
     HF="unsloth/Qwen3-8B-GGUF:UD-Q5_K_XL"
-    CTX=16384
     ;;
   coder)
     # Qwen3.6-27B DENSE: the community's preferred local coder. Dense beats the
     # same-era 35B-A3B MoE on coding (a MoE's quality tracks ~sqrt(total*active)
     # params, so 35B-A3B ~= a ~19B dense), at the cost of speed. Fits 32GB.
     HF="unsloth/Qwen3.6-27B-GGUF:UD-Q4_K_XL"
-    # 16K, not 8K: agentic tool use is the #1 reliability complaint with local
-    # models (hallucinated/truncated JSON tool calls), and a too-small window is a
-    # prime cause -- the system prompt + tool schemas + a few turns blow past 8K
-    # fast. The 27B's hybrid attention keeps the extra KV cheap even on 32GB.
-    CTX=16384
     EXTRA="$THINK"
     ;;
   coder-max)
     # Q6_K: don't run a coder below ~Q6 if you can help it -- the loops and botched
     # edit calls a low quant causes cost more wall-clock than the slower decode.
     HF="unsloth/Qwen3.6-27B-GGUF:Q6_K"
-    CTX=16384 # see 'coder': 16K for reliable agentic tool calls
     EXTRA="$THINK"
     ;;
   qwen38-lite)
@@ -645,7 +677,6 @@ run_llama() {
     # Below the >=Q6 coding floor -- expect more re-rolls than 'qwen38' on
     # edit-heavy agent work.
     HF="unsloth/Qwen3.8-27B-GGUF:UD-Q3_K_XL"
-    CTX=16384
     EXTRA="$THINK38"
     ;;
   qwen38)
@@ -655,7 +686,6 @@ run_llama() {
     # 32GB Mac; on a 12GB GPU + 64GB RAM --fit splits it about half/half
     # and decode is bound by the RAM half (single-digit tok/s).
     HF="unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL"
-    CTX=16384 # see 'coder': 16K for reliable agentic tool calls
     EXTRA="$THINK38"
     ;;
   qwen38-q5)
@@ -663,26 +693,19 @@ run_llama() {
     # default GPU cap (~21GB) -- closer to the >=Q6 coding floor than 'qwen38'
     # without touching iogpu.wired_limit_mb.
     HF="unsloth/Qwen3.8-27B-GGUF:UD-Q5_K_XL"
-    CTX=16384
     EXTRA="$THINK38"
     ;;
   qwen38-max)
     # UD-Q6_K_XL: near-lossless, the same >=Q6 coding floor as coder-max. 48GB.
     HF="unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL"
-    CTX=16384
     EXTRA="$THINK38"
     ;;
   reasoning | qwen36 | qwen)
     HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL"
-    # stays 8K (unlike coder/reasoning-max): this is the low-RAM Q2 cut. Every
-    # box here now runs 'reasoning-max' (32GB Mac, 12GB GPU + RAM) -- prefer it for
-    # agentic tool work; keep this for when RAM is taken by something else.
-    CTX=8192
     EXTRA="$THINK"
     ;;
   reasoning-max)
     HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"
-    CTX=16384 # full-quality 35B (32GB: tight, raise the wired limit); 16K for tool calls
     EXTRA="$THINK"
     ;;
   ornith)
@@ -692,46 +715,37 @@ run_llama() {
     # build of 1.5). Its template has enable_thinking but no preserve_thinking
     # kwarg, so no $THINK here. 21.9GB: tight on 32GB, raise the wired limit.
     HF="bartowski/Ornith-1.5-35B-A3B-GGUF:Q4_K_M"
-    CTX=16384 # 16K for reliable agentic tool calls (see 'coder')
     ;;
   reasoning-xl | qwen-next)
     HF="unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF:UD-Q3_K_XL"
-    CTX=8192
     ;;
   gemma)
     HF="unsloth/gemma-4-12b-it-GGUF:UD-Q4_K_XL"
-    CTX=8192
     ;;
   gemma-max)
     HF="unsloth/gemma-4-12b-it-GGUF:UD-Q8_K_XL"
-    CTX=8192
     ;;
   gemma-pro)
     # Gemma-4-26B-A4B (4B active) MoE, QAT build: quantization-aware training keeps
     # near-bf16 quality at 4-bit, and the MoE runs far faster than a dense 26B. A
     # thread-favorite for non-coding work (docs, summaries, translation, review).
     HF="unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL"
-    CTX=8192
     ;;
   gemma-xl)
     # Gemma-4-31B dense: the maximum-quality Gemma 4 (vision, 256K). Fits 32GB;
     # on a 12GB card it splits VRAM+RAM like the other dense models -- gemma-pro
     # (the 4B-active MoE) is the fast Gemma there, this is the smart one.
     HF="unsloth/gemma-4-31B-it-GGUF:UD-Q4_K_XL"
-    CTX=8192
     ;;
   vision)
     HF="unsloth/gemma-4-E4B-it-GGUF:UD-Q4_K_XL"
-    CTX=8192
     ;;
   mtp)
     HF="unsloth/gemma-4-12b-it-GGUF:UD-Q4_K_XL"
-    CTX=8192
     EXTRA="$MTP"
     ;;
   mtp-max)
     HF="unsloth/gemma-4-12b-it-GGUF:UD-Q8_K_XL"
-    CTX=8192
     EXTRA="$MTP"
     ;;
   *)
@@ -741,6 +755,8 @@ run_llama() {
     exit 1
     ;;
   esac
+
+  CTX=$(default_ctx "$MODEL")
 
   # Context-size override (YYAMA_CTX). 'max' -> 0, which makes llama.cpp load the
   # model's full trained window (n_ctx_train) straight from the GGUF -- so it stays
