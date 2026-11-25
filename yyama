@@ -164,11 +164,13 @@ lan_ip() {
 # Refuse to launch an alias that sets MIN_BUILD on an older llama.cpp. Some
 # quant types (Bonsai's Q2_0) load on old builds with no error and just emit
 # garbage, so this is the only place the mismatch can be caught. --version
-# prints "version: 11556 (abc1234)"; if that can't be parsed, don't block.
+# prints "version: 11556 (abc1234)" on the old build-number scheme; since
+# llama.cpp 1.0.0 it's semver ("version: 1.0.0 ..."), which postdates every
+# b-number, so any dotted version passes. Unparseable output doesn't block.
 check_llama_build() {
   [ -n "$MIN_BUILD" ] || return 0
-  _b=$($1 --version 2>&1 | sed -n 's/^version: *\([0-9][0-9]*\).*/\1/p' | head -n 1)
-  [ -n "$_b" ] || return 0
+  _b=$($1 --version 2>&1 | sed -n 's/^version: *\([0-9][0-9.]*\).*/\1/p' | head -n 1)
+  case "$_b" in "" | *.*) return 0 ;; esac
   if [ "$_b" -lt "$MIN_BUILD" ]; then
     echo "error: '$MODEL' needs llama.cpp build >= b$MIN_BUILD (found b$_b); older builds" >&2
     echo "       load its weights without error but produce garbage. Upgrade llama.cpp." >&2
