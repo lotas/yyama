@@ -164,17 +164,31 @@ lan_ip() {
 # Refuse to launch an alias that sets MIN_BUILD on an older llama.cpp. Some
 # quant types (Bonsai's Q2_0) load on old builds with no error and just emit
 # garbage, so this is the only place the mismatch can be caught. --version
-# prints "version: 11556 (abc1234)" on the old build-number scheme; since
-# llama.cpp 1.0.0 it's semver ("version: 1.0.0 ..."), which postdates every
-# b-number, so any dotted version passes. Unparseable output doesn't block.
+# prints the build number in one of two shapes:
+#   new (semver):  version: 1.0.0 (build 12726, commit abc1234)
+#   old:           version: 11556 (abc1234)
+# Unparseable output doesn't block.
 check_llama_build() {
   [ -n "$MIN_BUILD" ] || return 0
-  _b=$($1 --version 2>&1 | sed -n 's/^version: *\([0-9][0-9.]*\).*/\1/p' | head -n 1)
-  case "$_b" in "" | *.*) return 0 ;; esac
+  _v=$($1 --version 2>&1 | grep '^version:' | head -n 1)
+  _b=$(printf '%s' "$_v" | sed -n 's/.*(build \([0-9][0-9]*\).*/\1/p')
+  [ -n "$_b" ] || _b=$(printf '%s' "$_v" | sed -n 's/^version: *\([0-9][0-9]*\) .*/\1/p')
+  [ -n "$_b" ] || return 0
   if [ "$_b" -lt "$MIN_BUILD" ]; then
     echo "error: '$MODEL' needs llama.cpp build >= b$MIN_BUILD (found b$_b); older builds" >&2
     echo "       load its weights without error but produce garbage. Upgrade llama.cpp." >&2
     exit 1
+  fi
+}
+
+# Adapt COMMON to the installed llama.cpp. Newer builds dropped --mlock for
+# --load-mode (mmap+mlock = the old mmap-by-default plus --mlock), and reject the
+# old flag outright ("invalid argument: --mlock"); older builds only know
+# --mlock. Probe --help once rather than guess a cut-over build number.
+llama_compat() {
+  case " $COMMON " in *" --mlock "*) ;; *) return 0 ;; esac
+  if $1 --help 2>&1 | grep -q -- '--load-mode'; then
+    COMMON=$(printf '%s' "$COMMON" | sed 's/--mlock/--load-mode mmap+mlock/')
   fi
 }
 
@@ -831,6 +845,7 @@ run_llama() {
   if [ "$MODE" = "cli" ]; then
     LLAMA=$(llama_cmd cli)
     check_llama_build "$LLAMA"
+    llama_compat "$LLAMA"
     set -x
     exec $LLAMA -hf "$HF" --ctx-size "$CTX" --threads "$THREADS" $COMMON $EXTRA "$@"
   fi
@@ -843,6 +858,7 @@ run_llama() {
   # fresh turn) over a silent quality cliff that's hard to notice mid-task.
   LLAMA=$(llama_cmd server)
   check_llama_build "$LLAMA"
+  llama_compat "$LLAMA"
   SERVER_FLAGS="--host $YYAMA_HOST --cache-reuse 256 --no-context-shift"
 
   if [ "$YYAMA_WEBUI" != "0" ]; then

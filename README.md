@@ -505,7 +505,8 @@ mv ~/.cache/huggingface/hub/models--*  ~/.cache/yyama/   # MLX repos
 
 - **`--flash-attn`** keeps KV-cache growth in check as conversations get longer.
 - **`--mlock`** pins weights in RAM so macOS doesn't page the model out under memory
-  pressure — essential when a model fills most of the 32 GB.
+  pressure — essential when a model fills most of the 32 GB. Newer llama.cpp removed the
+  flag; `yyama` passes `--load-mode mmap+mlock` (same effect) when the build supports it.
 - **`--no-context-shift`** (server mode) makes a full window an error instead of a silent
   slide — with agents you want to notice and compact, not degrade quietly mid-task.
 - **`--cache-reuse` + `preserve_thinking`** make repeat-prefix requests cheap *and* keep the
