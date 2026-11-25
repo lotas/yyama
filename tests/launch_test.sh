@@ -97,6 +97,24 @@ out=$(run Darwin "$tmp/split" ornith)
 has "$out" '-hf bartowski/Ornith-1.5-35B-A3B-GGUF:Q4_K_M' ornith
 has "$out" '--ctx-size 16384' ornith
 hasnt "$out" preserve_thinking ornith
+# 5c. Bonsai: file pinned with --hf-file (the ':Q2_0' tag resolves to the fork-only
+# PQ2_0), Qwen3.8 template kwargs, 16K ctx; old llama.cpp builds are refused.
+out=$(run Linux "$tmp/split" bonsai)
+has "$out" '-hf prism-ml/Ternary-Bonsai-2.5-27B-GGUF ' bonsai
+has "$out" '--hf-file Ternary-Bonsai-2.5-27B-Q2_0.gguf' bonsai
+has "$out" '--chat-template-kwargs {"preserve_thinking":true}' bonsai
+has "$out" '--ctx-size 16384' bonsai
+mkdir -p "$tmp/old" "$tmp/new"
+for d in old:11000 new:11556; do
+  printf '#!/bin/sh\n[ "$1" = --version ] && { echo "version: %s (deadbeef)"; exit 0; }\nprintf "llama-server"; printf " %%s" "$@"; echo\n' "${d#*:}" >"$tmp/${d%%:*}/llama-server"
+  chmod +x "$tmp/${d%%:*}/llama-server"
+done
+PATH="$tmp/old:$PATH" YYAMA_OS=Linux "$YYAMA" bonsai >/dev/null 2>"$tmp/err" && fail "bonsai should refuse llama.cpp b11000"
+grep -q 'b11556' "$tmp/err" || fail "bonsai old-build error should name b11556"
+out=$(run Linux "$tmp/new" bonsai)
+has "$out" '--hf-file Ternary-Bonsai-2.5-27B-Q2_0.gguf' bonsai-new-build
+out=$(PATH="$tmp/old:$PATH" YYAMA_OS=Linux "$YYAMA" gemma 2>/dev/null | grep '^llama-server ')
+has "$out" '-hf unsloth/gemma-4-12b-it' old-build-other-models-ok
 out=$(run Linux "$tmp/split" gemma-xl)
 has "$out" '-hf unsloth/gemma-4-31B-it-GGUF:UD-Q4_K_XL' gemma-xl
 
@@ -125,7 +143,7 @@ printf '%s' "$msg" | grep -q 'brew install llama.cpp' || fail "macOS install hin
 
 # 9. list: every catalog alias appears; the MLX header flags the platform.
 list=$(YYAMA_OS=Linux "$YYAMA" list)
-for a in nano fast coder qwen38-lite qwen38 qwen38-q5 qwen38-max reasoning-max ornith reasoning-xl gemma gemma-pro gemma-xl vision mtp mlx-ornith mlx-qwen38; do
+for a in nano fast coder qwen38-lite qwen38 qwen38-q5 qwen38-max bonsai reasoning-max ornith reasoning-xl gemma gemma-pro gemma-xl vision mtp mlx-ornith mlx-qwen38; do
   printf '%s' "$list" | grep -q " $a " || fail "list missing $a"
 done
 printf '%s' "$list" | grep -q 'Apple Silicon only' || fail "list should flag MLX as macOS-only on Linux"

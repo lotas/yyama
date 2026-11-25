@@ -19,6 +19,7 @@
 #                         coder = Qwen3.6-27B dense; qwen38 = Qwen3.8-27B dense
 #                         (-lite = its 12GB-GPU cut, -q5 = its 32GB-Mac quant);
 #                         ornith = Ornith-1.5 35B-A3B agentic coder MoE;
+#                         bonsai = Ternary Bonsai 2.5 27B (Qwen3.8, 7.7GB);
 #                         gemma-pro = QAT MoE; gemma-xl = 31B)
 #            MLX:        mlx-fast | mlx-coder | mlx-reasoning | mlx-ornith | mlx-qwen38 |
 #                        mlx-xl   (macOS only; mlx-reasoning-max = 6-bit, near-lossless)
@@ -160,6 +161,21 @@ lan_ip() {
 # (https://llama.app; 'llama serve' == llama-server, 'llama cli' == llama-cli).
 # Prints the command words; the caller expands them unquoted. Exits 127 with a
 # platform-appropriate install hint if neither is on PATH.
+# Refuse to launch an alias that sets MIN_BUILD on an older llama.cpp. Some
+# quant types (Bonsai's Q2_0) load on old builds with no error and just emit
+# garbage, so this is the only place the mismatch can be caught. --version
+# prints "version: 11556 (abc1234)"; if that can't be parsed, don't block.
+check_llama_build() {
+  [ -n "$MIN_BUILD" ] || return 0
+  _b=$($1 --version 2>&1 | sed -n 's/^version: *\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  [ -n "$_b" ] || return 0
+  if [ "$_b" -lt "$MIN_BUILD" ]; then
+    echo "error: '$MODEL' needs llama.cpp build >= b$MIN_BUILD (found b$_b); older builds" >&2
+    echo "       load its weights without error but produce garbage. Upgrade llama.cpp." >&2
+    exit 1
+  fi
+}
+
 llama_cmd() {
   case "$1" in
   server) _split=llama-server; _sub=serve ;;
@@ -384,7 +400,7 @@ fit_word() {
 #        cut -- prefer 'reasoning-max' for agentic tool work.
 default_ctx() {
   case "$1" in
-  nano | nano-max | fast | small | coder | coder-max | qwen38-lite | qwen38 | qwen38-q5 | qwen38-max | reasoning-max | ornith)
+  nano | nano-max | fast | small | coder | coder-max | qwen38-lite | qwen38 | qwen38-q5 | qwen38-max | bonsai | reasoning-max | ornith)
     echo 16384 ;;
   *) echo 8192 ;;
   esac
@@ -442,6 +458,7 @@ list_models() {
   row_gguf "*Qwen3.8-27B-UD-Q4_K_XL*.gguf" qwen38 "Qwen3.8-27B dense" UD-Q4_K_XL 17.6GB + d "256K (1M YaRN)" "coder successor: vision + reasoning_effort dial"
   row_gguf "*Qwen3.8-27B-UD-Q5_K_XL*.gguf" qwen38-q5 "Qwen3.8-27B dense" UD-Q5_K_XL 20.9GB + d "256K (1M YaRN)" "Qwen3.8 at the best quant under 32GB's default cap"
   row_gguf "*Qwen3.8-27B-UD-Q6_K_XL*.gguf" qwen38-max "Qwen3.8-27B dense" UD-Q6_K_XL 25.3GB x d "256K (1M YaRN)" "Qwen3.8 at near-lossless quant (48GB)"
+  row_gguf "*Ternary-Bonsai-2.5-27B-Q2_0.gguf" bonsai "Bonsai-2.5-27B" Q2_0 7.67GB + v "256K" "Qwen3.8-27B in 7.7GB (ternary); llama.cpp >= b11556"
   row_gguf "*Qwen3.6-35B-A3B-UD-Q2_K_XL*.gguf" reasoning "Qwen3.6-35B-A3B MoE" UD-Q2_K_XL 12.3GB + m "256K (1M YaRN)" "frontier reasoning, low-RAM Q2 cut"
   row_gguf "*Qwen3.6-35B-A3B-UD-Q4_K_M*.gguf" reasoning-max "Qwen3.6-35B-A3B MoE" UD-Q4_K_M 22.1GB '~' m "256K (1M YaRN)" "frontier reasoning, full quality"
   row_gguf "*Ornith-1.5-35B*Q4_K_M*.gguf" ornith "Ornith-1.5-35B-A3B" Q4_K_M 21.9GB '~' m "256K (1M YaRN)" "agentic coder: Qwen3.5-35B-A3B post-trained for SWE"
@@ -509,7 +526,8 @@ sampling_params() {
     printf '{"temperature":0.6,"top_p":0.95,"top_k":20,"repetition_penalty":1.1,"repetition_context_size":256}' ;;
   # Qwen3.8 thinking: Qwen's recommendation moved up to temp 1.0 / top_p 0.95
   # (top_k 20, min_p 0) for this generation -- not the 0.6 of Qwen3/3.6.
-  qwen38 | qwen38-lite | qwen38-q5 | qwen38-max | mlx-qwen38)
+  # Bonsai 2.5 is a ternary Qwen3.8-27B; its card keeps Qwen3.8's thinking values.
+  qwen38 | qwen38-lite | qwen38-q5 | qwen38-max | bonsai | mlx-qwen38)
     printf '{"temperature":1.0,"top_p":0.95,"top_k":20,"repetition_penalty":1.1,"repetition_context_size":256}' ;;
   # Qwen instruct / non-thinking: temp 0.7 / top_p 0.8.
   reasoning-xl | qwen-next | mlx-fast | mlx-coder | mlx-xl)
@@ -629,6 +647,7 @@ launch_webui() {
 # --- llama.cpp backend ---------------------------------------------------
 run_llama() {
   EXTRA=""
+  MIN_BUILD=""
   # MTP speculative decoding flags (gemma's drafter is auto-discovered from -hf).
   # '-fit off' disables the memory-fitting probe that crashes the Gemma-4 MTP
   # drafter ("Gemma4Assistant requires ctx_other to be set").
@@ -699,6 +718,21 @@ run_llama() {
     # UD-Q6_K_XL: near-lossless, the same >=Q6 coding floor as coder-max. 48GB.
     HF="unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL"
     EXTRA="$THINK38"
+    ;;
+  bonsai)
+    # Ternary Bonsai 2.5 27B (PrismML, Apache 2.0): Qwen3.8-27B squeezed to
+    # ternary {-1,0,+1} weights -- 7.7GB, so the whole dense 27B sits in a 12GB
+    # card's VRAM and leaves most of a 32GB Mac free. Vendor-reported ~94% of
+    # FP16 on SWE-bench Verified. Same Qwen3.8 template, so $THINK38 (and the
+    # YYAMA_EFFORT dial: xhigh/medium only) applies.
+    # The file is pinned with --hf-file on purpose: the repo's ':Q2_0' tag
+    # resolves to the PQ2_0 file, which only PrismML's llama.cpp fork can load.
+    # Q2_0 is the stock-llama.cpp packing, but builds before b11556 load it
+    # WITHOUT error and emit garbage -- check_llama_build refuses those.
+    # Text-only: --hf-file skips the mmproj auto-fetch.
+    HF="prism-ml/Ternary-Bonsai-2.5-27B-GGUF"
+    EXTRA="--hf-file Ternary-Bonsai-2.5-27B-Q2_0.gguf $THINK38"
+    MIN_BUILD=11556
     ;;
   reasoning | qwen36 | qwen)
     HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL"
@@ -794,6 +828,7 @@ run_llama() {
   # ("invalid argument: -cnv"), so nothing is passed for it.
   if [ "$MODE" = "cli" ]; then
     LLAMA=$(llama_cmd cli)
+    check_llama_build "$LLAMA"
     set -x
     exec $LLAMA -hf "$HF" --ctx-size "$CTX" --threads "$THREADS" $COMMON $EXTRA "$@"
   fi
@@ -805,6 +840,7 @@ run_llama() {
   # out from under the model: with agents you want a hard stop (compact / start a
   # fresh turn) over a silent quality cliff that's hard to notice mid-task.
   LLAMA=$(llama_cmd server)
+  check_llama_build "$LLAMA"
   SERVER_FLAGS="--host $YYAMA_HOST --cache-reuse 256 --no-context-shift"
 
   if [ "$YYAMA_WEBUI" != "0" ]; then
@@ -914,6 +950,7 @@ qwen38-lite unsloth/Qwen3.8-27B-GGUF:UD-Q3_K_XL
 qwen38 unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL
 qwen38-q5 unsloth/Qwen3.8-27B-GGUF:UD-Q5_K_XL
 qwen38-max unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL
+bonsai prism-ml/Ternary-Bonsai-2.5-27B-GGUF
 reasoning unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL
 reasoning-max unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M
 ornith bartowski/Ornith-1.5-35B-A3B-GGUF:Q4_K_M

@@ -68,6 +68,7 @@ GPU), a **dense** model drops to single-digit tok/s.
 | `qwen38`        | Qwen3.8-27B **dense**| UD-Q4_K_XL | 17.6 GB | `+` | `~` | 256K (1M YaRN) |
 | `qwen38-q5`     | Qwen3.8-27B **dense**| UD-Q5_K_XL | 20.9 GB | `+` | `~` | 256K (1M YaRN) |
 | `qwen38-max`    | Qwen3.8-27B **dense**| UD-Q6_K_XL | 25.3 GB | `x` | `~` | 256K (1M YaRN) |
+| `bonsai`        | Ternary Bonsai 2.5 27B **dense** | Q2_0 (ternary) | 7.67 GB | `+` | `+` | 256K |
 | `reasoning`     | Qwen3.6-35B-A3B MoE  | UD-Q2_K_XL | 12.3 GB | `+` | `~` | 256K (1M YaRN) |
 | `reasoning-max` | Qwen3.6-35B-A3B MoE  | UD-Q4_K_M  | 22.1 GB | `~` | `~` | 256K (1M YaRN) |
 | `ornith`        | Ornith-1.5-35B-A3B MoE | Q4_K_M   | 21.9 GB | `~` | `~` | 256K (1M YaRN) |
@@ -113,6 +114,21 @@ the 32 GB Mac runs the Q5 instead), `qwen38` (UD-Q4_K_XL), `qwen38-q5` (UD-Q5_K_
 the best quant that stays under the 32 GB Mac's default GPU cap) and `qwen38-max` (UD-Q6_K_XL,
 the ≥Q6 coding floor, 48 GB). The other Qwen3.8 releases don't fit these boxes: `Qwen3.8-Flash-Next` is a
 125B-A6B hybrid (111 GB at Q4, 79 GB even at Q2) and the 2.4T flagship is datacenter-only.
+
+**`bonsai` is Ternary Bonsai 2.5 27B** (PrismML, Apache 2.0): Qwen3.8-27B with ternary
+{-1, 0, +1} weights, 7.67 GB. So the dense 27B fits entirely in the 12 GB card's VRAM and
+uses about a quarter of the 32 GB Mac. PrismML reports 75.6 on SWE-bench Verified, against
+80.6 for Qwen3.8 FP16 (vendor numbers, not checked here). It uses the Qwen3.8 template and
+sampling, so `YYAMA_EFFORT` works, but only `xhigh` and `medium` behave differently. Two
+gotchas, both handled by the alias:
+- The repo's `:Q2_0` tag resolves to the `PQ2_0` file, which only
+  [PrismML's llama.cpp fork](https://github.com/PrismML-Eng/llama.cpp) loads. So `bonsai`
+  pins `Ternary-Bonsai-2.5-27B-Q2_0.gguf` with `--hf-file`.
+- Stock llama.cpp builds older than **b11556** load `Q2_0` without error and produce
+  garbage. `yyama` checks `--version` and refuses to start on those builds.
+
+`--hf-file` also skips the vision projector, so the alias is text-only. The fork-only
+`PTQ1_0` (5.99 GB, PrismML's pick for NVIDIA) and the MTP/MLX builds aren't wired up.
 
 **`ornith` is Ornith-1.5-35B-A3B — an agentic coder on the MoE chassis.** It's Qwen3.5-35B-A3B
 post-trained for SWE and terminal-agent work (MIT), so it runs in the same 3B-active speed class
@@ -193,7 +209,7 @@ anything you tweak per-model or per-chat in the UI still wins.
 | family | aliases | defaults |
 |---|---|---|
 | Qwen3 thinking | `nano`, `nano-max`, `fast`, `coder`, `coder-max`, `reasoning`, `reasoning-max`, `ornith`, `mlx-reasoning`, `mlx-reasoning-max`, `mlx-ornith` | `temp 0.6, top_p 0.95, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
-| Qwen3.8 thinking | `qwen38-lite`, `qwen38`, `qwen38-q5`, `qwen38-max`, `mlx-qwen38` | `temp 1.0, top_p 0.95, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
+| Qwen3.8 thinking | `qwen38-lite`, `qwen38`, `qwen38-q5`, `qwen38-max`, `bonsai`, `mlx-qwen38` | `temp 1.0, top_p 0.95, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
 | Qwen instruct | `reasoning-xl`, `mlx-fast`, `mlx-coder`, `mlx-xl` | `temp 0.7, top_p 0.8, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
 | Gemma | `gemma`, `gemma-max`, `gemma-pro`, `gemma-xl`, `vision`, `mtp`, `mtp-max` | `temp 1.0, top_p 0.95, top_k 64, repetition_penalty 1.1, repetition_context_size 256` |
 
