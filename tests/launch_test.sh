@@ -122,6 +122,31 @@ has "$out" '--load-mode mmap+mlock' load-mode
 hasnt "$out" '--mlock' load-mode
 out=$(PATH="$tmp/old:$PATH" YYAMA_OS=Linux "$YYAMA" gemma 2>/dev/null | grep '^llama-server ')
 has "$out" '-hf unsloth/gemma-4-12b-it' old-build-other-models-ok
+# 5d. Qwen4-35B-A3B: Engram (per_layer_token_embd, the 11.5GB shard 2) pinned to
+# CPU memory, Qwen3.8-style kwargs, 16K ctx, b12969+ required. On macOS --mlock
+# is dropped so the Engram can page from SSD instead of being wired into RAM.
+out=$(run Linux "$tmp/split" qwen4)
+has "$out" '-hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M' qwen4
+has "$out" '-ot per_layer_token_embd=CPU' qwen4
+has "$out" '--chat-template-kwargs {"preserve_thinking":true}' qwen4
+has "$out" '--ctx-size 16384' qwen4
+out=$(YYAMA_EFFORT=low run Darwin "$tmp/split" qwen4-lite)
+has "$out" '-hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL' qwen4-lite
+has "$out" '-ot per_layer_token_embd=CPU' qwen4-lite
+has "$out" '"reasoning_effort":"low"' qwen4-lite
+hasnt "$out" mlock qwen4-lite-mac
+out=$(run Darwin "$tmp/split" qwen38)
+has "$out" '--mlock' qwen38-mac-keeps-mlock
+mkdir -p "$tmp/q4old" "$tmp/q4new"
+for d in q4old:12968 q4new:12969; do
+  printf '#!/bin/sh\n[ "$1" = --version ] && { echo "version: 1.1.1 (build %s, commit deadbeef)"; exit 0; }\nprintf "llama-server"; printf " %%s" "$@"; echo\n' "${d#*:}" >"$tmp/${d%%:*}/llama-server"
+  chmod +x "$tmp/${d%%:*}/llama-server"
+done
+PATH="$tmp/q4old:$PATH" YYAMA_OS=Linux "$YYAMA" qwen4 >/dev/null 2>"$tmp/err" && fail "qwen4 should refuse llama.cpp b12968"
+grep -q 'b12969' "$tmp/err" || fail "qwen4 old-build error should name b12969"
+grep -q 'garbage' "$tmp/err" && fail "qwen4 old-build error shouldn't claim garbage output"
+out=$(run Linux "$tmp/q4new" qwen4)
+has "$out" '-hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M' qwen4-new-build
 out=$(run Linux "$tmp/split" gemma-xl)
 has "$out" '-hf unsloth/gemma-4-31B-it-GGUF:UD-Q4_K_XL' gemma-xl
 
@@ -150,7 +175,7 @@ printf '%s' "$msg" | grep -q 'brew install llama.cpp' || fail "macOS install hin
 
 # 9. list: every catalog alias appears; the MLX header flags the platform.
 list=$(YYAMA_OS=Linux "$YYAMA" list)
-for a in nano fast coder qwen38-lite qwen38 qwen38-q5 qwen38-max bonsai reasoning-max ornith reasoning-xl gemma gemma-pro gemma-xl vision mtp mlx-ornith mlx-qwen38; do
+for a in nano fast coder qwen38-lite qwen38 qwen38-q5 qwen38-max qwen4-lite qwen4 bonsai reasoning-max ornith reasoning-xl gemma gemma-pro gemma-xl vision mtp mlx-ornith mlx-qwen38; do
   printf '%s' "$list" | grep -q " $a " || fail "list missing $a"
 done
 printf '%s' "$list" | grep -q 'Apple Silicon only' || fail "list should flag MLX as macOS-only on Linux"

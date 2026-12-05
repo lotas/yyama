@@ -20,6 +20,7 @@
 #                         (-lite = its 12GB-GPU cut, -q5 = its 32GB-Mac quant);
 #                         ornith = Ornith-1.5 35B-A3B agentic coder MoE;
 #                         bonsai = Ternary Bonsai 2.5 27B (Qwen3.8, 7.7GB);
+#                         qwen4 = Qwen4-35B-A3B MoE + Engram (-lite = Q2 cut);
 #                         gemma-pro = QAT MoE; gemma-xl = 31B)
 #            MLX:        mlx-fast | mlx-coder | mlx-reasoning | mlx-ornith | mlx-qwen38 |
 #                        mlx-xl   (macOS only; mlx-reasoning-max = 6-bit, near-lossless)
@@ -36,6 +37,7 @@
 #   yyama coder                     # Qwen3.6-27B dense coder + web UI (32GB)
 #   yyama reasoning-max cli         # full-quality 35B MoE, terminal chat (32GB / 12GB GPU+RAM)
 #   yyama qwen38                    # Qwen3.8-27B: vision + reasoning_effort dial
+#   yyama qwen4                     # Qwen4-35B-A3B MoE, 1M native context
 #   yyama mlx-coder                 # 30B MoE coder via MLX + Open WebUI
 #   yyama mlx-xl cli                # 80B MoE via MLX, terminal chat (~45GB free)
 #   YYAMA_CTX=max YYAMA_KV=q8_0 yyama gemma   # full native context, KV-quantized
@@ -175,8 +177,8 @@ check_llama_build() {
   [ -n "$_b" ] || _b=$(printf '%s' "$_v" | sed -n 's/^version: *\([0-9][0-9]*\) .*/\1/p')
   [ -n "$_b" ] || return 0
   if [ "$_b" -lt "$MIN_BUILD" ]; then
-    echo "error: '$MODEL' needs llama.cpp build >= b$MIN_BUILD (found b$_b); older builds" >&2
-    echo "       load its weights without error but produce garbage. Upgrade llama.cpp." >&2
+    echo "error: '$MODEL' needs llama.cpp build >= b$MIN_BUILD (found b$_b); ${MIN_BUILD_WHY:-older builds}" >&2
+    echo "       ${MIN_BUILD_WHY2:-load its weights without error but produce garbage.} Upgrade llama.cpp." >&2
     exit 1
   fi
 }
@@ -312,7 +314,8 @@ YYAMA_CACHE="${YYAMA_CACHE:-$HOME/.cache/yyama}"
 #YYAMA_CPU_MOE="${YYAMA_CPU_MOE:-}"
 
 # Qwen3.8 reasoning effort (qwen38 aliases): none | low | medium | high | xhigh.
-# Blank = the model's default (xhigh -- it thinks long; medium suits agent loops):
+# Blank = the model's default (xhigh -- it thinks long; medium suits agent loops).
+# Qwen4 (qwen4 aliases) takes off | low | high | xhigh (default high):
 #YYAMA_EFFORT="${YYAMA_EFFORT:-}"
 
 # Linux only: CUDA graphs. Blank = OFF (exports GGML_CUDA_DISABLE_GRAPHS=1) because
@@ -416,7 +419,7 @@ fit_word() {
 #        cut -- prefer 'reasoning-max' for agentic tool work.
 default_ctx() {
   case "$1" in
-  nano | nano-max | fast | small | coder | coder-max | qwen38-lite | qwen38 | qwen38-q5 | qwen38-max | bonsai | reasoning-max | ornith)
+  nano | nano-max | fast | small | coder | coder-max | qwen38-lite | qwen38 | qwen38-q5 | qwen38-max | bonsai | qwen4-lite | qwen4 | reasoning-max | ornith)
     echo 16384 ;;
   *) echo 8192 ;;
   esac
@@ -475,6 +478,8 @@ list_models() {
   row_gguf "*Qwen3.8-27B-UD-Q5_K_XL*.gguf" qwen38-q5 "Qwen3.8-27B dense" UD-Q5_K_XL 20.9GB + d "256K (1M YaRN)" "Qwen3.8 at the best quant under 32GB's default cap"
   row_gguf "*Qwen3.8-27B-UD-Q6_K_XL*.gguf" qwen38-max "Qwen3.8-27B dense" UD-Q6_K_XL 25.3GB x d "256K (1M YaRN)" "Qwen3.8 at near-lossless quant (48GB)"
   row_gguf "*Ternary-Bonsai-2.5-27B-Q2_0.gguf" bonsai "Bonsai-2.5-27B" Q2_0 7.67GB + v "256K" "Qwen3.8-27B in 7.7GB (ternary); llama.cpp >= b11556"
+  row_gguf "*Qwen4-35B-A3B-UD-Q2_K_XL*.gguf" qwen4-lite "Qwen4-35B-A3B MoE" UD-Q2_K_XL 27.7GB + m "1M" "Qwen4 low-RAM cut (16.2GB + 11.5GB Engram off-GPU)"
+  row_gguf "*Qwen4-35B-A3B-UD-Q4_K_M*.gguf" qwen4 "Qwen4-35B-A3B MoE" UD-Q4_K_M 35.2GB '~' m "1M" "Qwen4: 23.7GB + 11.5GB Engram off-GPU"
   row_gguf "*Qwen3.6-35B-A3B-UD-Q2_K_XL*.gguf" reasoning "Qwen3.6-35B-A3B MoE" UD-Q2_K_XL 12.3GB + m "256K (1M YaRN)" "frontier reasoning, low-RAM Q2 cut"
   row_gguf "*Qwen3.6-35B-A3B-UD-Q4_K_M*.gguf" reasoning-max "Qwen3.6-35B-A3B MoE" UD-Q4_K_M 22.1GB '~' m "256K (1M YaRN)" "frontier reasoning, full quality"
   row_gguf "*Ornith-1.5-35B*Q4_K_M*.gguf" ornith "Ornith-1.5-35B-A3B" Q4_K_M 21.9GB '~' m "256K (1M YaRN)" "agentic coder: Qwen3.5-35B-A3B post-trained for SWE"
@@ -543,7 +548,8 @@ sampling_params() {
   # Qwen3.8 thinking: Qwen's recommendation moved up to temp 1.0 / top_p 0.95
   # (top_k 20, min_p 0) for this generation -- not the 0.6 of Qwen3/3.6.
   # Bonsai 2.5 is a ternary Qwen3.8-27B; its card keeps Qwen3.8's thinking values.
-  qwen38 | qwen38-lite | qwen38-q5 | qwen38-max | bonsai | mlx-qwen38)
+  # Qwen4's card gives the same thinking-mode values (temp 1.0/top_p 0.95/top_k 20).
+  qwen38 | qwen38-lite | qwen38-q5 | qwen38-max | bonsai | qwen4 | qwen4-lite | mlx-qwen38)
     printf '{"temperature":1.0,"top_p":0.95,"top_k":20,"repetition_penalty":1.1,"repetition_context_size":256}' ;;
   # Qwen instruct / non-thinking: temp 0.7 / top_p 0.8.
   reasoning-xl | qwen-next | mlx-fast | mlx-coder | mlx-xl)
@@ -664,6 +670,8 @@ launch_webui() {
 run_llama() {
   EXTRA=""
   MIN_BUILD=""
+  MIN_BUILD_WHY=""
+  MIN_BUILD_WHY2=""
   # MTP speculative decoding flags (gemma's drafter is auto-discovered from -hf).
   # '-fit off' disables the memory-fitting probe that crashes the Gemma-4 MTP
   # drafter ("Gemma4Assistant requires ctx_other to be set").
@@ -749,6 +757,28 @@ run_llama() {
     HF="prism-ml/Ternary-Bonsai-2.5-27B-GGUF"
     EXTRA="--hf-file Ternary-Bonsai-2.5-27B-Q2_0.gguf $THINK38"
     MIN_BUILD=11556
+    ;;
+  qwen4 | qwen4-lite)
+    # Qwen4-35B-A3B (Apache 2.0): 35B MoE, 3B active, 1M native context, plus a
+    # 20B n-gram embedding table ("Engram", tensor per_layer_token_embd) that
+    # unsloth ships as shard 2 of every quant (IQ4_NL, 11.5GB). It's a per-token
+    # lookup, not matmul work, so -ot pins it to CPU memory: VRAM/the Metal cap
+    # only has to hold shard 1 (Q4_K_M 23.7GB, Q2_K_XL 16.2GB). On macOS the
+    # mlock is dropped for these aliases (see below) so the table stays mmap'd
+    # and pages from SSD instead of being wired into the 32GB. Same thinking
+    # template as Qwen3.8: preserve_thinking (on by default) + reasoning_effort,
+    # but Qwen4's levels are off|low|high|xhigh (default high).
+    # Support landed in b12969 (ggml-org/llama.cpp#33626); older builds don't
+    # know the architecture.
+    case "$MODEL" in
+    qwen4) HF="unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M" ;;
+    qwen4-lite) HF="unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL" ;;
+    esac
+    EXTRA="-ot per_layer_token_embd=CPU $THINK38"
+    MIN_BUILD=12969
+    MIN_BUILD_WHY="older builds"
+    MIN_BUILD_WHY2="don't know the Qwen4 architecture."
+    COMMON=$(printf '%s' "$COMMON" | sed 's/ *--mlock//')
     ;;
   reasoning | qwen36 | qwen)
     HF="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL"
@@ -969,6 +999,8 @@ qwen38 unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL
 qwen38-q5 unsloth/Qwen3.8-27B-GGUF:UD-Q5_K_XL
 qwen38-max unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL
 bonsai prism-ml/Ternary-Bonsai-2.5-27B-GGUF
+qwen4-lite unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL
+qwen4 unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M
 reasoning unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL
 reasoning-max unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M
 ornith bartowski/Ornith-1.5-35B-A3B-GGUF:Q4_K_M

@@ -44,6 +44,7 @@ yyama           # help
 yyama coder                                # Qwen3.6-27B dense coder + web UI (32 GB)
 yyama reasoning-max cli                    # full-quality 35B MoE, terminal chat (32 GB / 12 GB GPU + RAM)
 yyama qwen38                               # Qwen3.8-27B: vision + reasoning_effort dial
+yyama qwen4                                # Qwen4-35B-A3B MoE: 1M native context, Engram off-GPU
 yyama mlx-coder                            # 30B MoE coder via MLX + Open WebUI
 YYAMA_CTX=max YYAMA_KV=q8_0 yyama gemma     # full native context, KV-quantized
 YYAMA_EFFORT=medium yyama qwen38           # dial Qwen3.8's thinking down for agent loops
@@ -69,6 +70,8 @@ GPU), a **dense** model drops to single-digit tok/s.
 | `qwen38-q5`     | Qwen3.8-27B **dense**| UD-Q5_K_XL | 20.9 GB | `+` | `~` | 256K (1M YaRN) |
 | `qwen38-max`    | Qwen3.8-27B **dense**| UD-Q6_K_XL | 25.3 GB | `x` | `~` | 256K (1M YaRN) |
 | `bonsai`        | Ternary Bonsai 2.5 27B **dense** | Q2_0 (ternary) | 7.67 GB | `+` | `+` | 256K |
+| `qwen4-lite`    | Qwen4-35B-A3B MoE    | UD-Q2_K_XL | 27.7 GB¹ | `+` | `~` | 1M |
+| `qwen4`         | Qwen4-35B-A3B MoE    | UD-Q4_K_M  | 35.2 GB¹ | `~` | `~` | 1M |
 | `reasoning`     | Qwen3.6-35B-A3B MoE  | UD-Q2_K_XL | 12.3 GB | `+` | `~` | 256K (1M YaRN) |
 | `reasoning-max` | Qwen3.6-35B-A3B MoE  | UD-Q4_K_M  | 22.1 GB | `~` | `~` | 256K (1M YaRN) |
 | `ornith`        | Ornith-1.5-35B-A3B MoE | Q4_K_M   | 21.9 GB | `~` | `~` | 256K (1M YaRN) |
@@ -129,6 +132,26 @@ gotchas, both handled by the alias:
 
 `--hf-file` also skips the vision projector, so the alias is text-only. The fork-only
 `PTQ1_0` (5.99 GB, PrismML's pick for NVIDIA) and the MTP/MLX builds aren't wired up.
+
+**`qwen4` is Qwen4-35B-A3B** (Apache 2.0): the successor to the Qwen3.6 MoE in `reasoning`/`reasoning-max`,
+with the same 3B-active speed class, a **1M native context** and vision (the projector is auto-fetched).
+It's also much bigger on disk. Besides the 35B MoE it carries a 20B **n-gram embedding table**
+("Engram", tensor `per_layer_token_embd`), and unsloth ships that table as the second shard of every
+quant (IQ4_NL, 11.5 GB). ¹ So the sizes split as model + Engram: `qwen4` is 23.7 + 11.5 GB and
+`qwen4-lite` is 16.2 + 11.5 GB. The Engram is a per-token lookup, not matmul work, so both aliases pass
+`-ot per_layer_token_embd=CPU`. Only the first shard needs VRAM or room under the Mac's GPU cap. On macOS
+these two aliases also drop `--mlock`, so the table stays memory-mapped and pages in from the SSD instead
+of being wired into the 32 GB. That's how `qwen4` fits the 32 GB Mac at all; raise the wired limit for
+its 23.7 GB. On the 12 GB GPU the experts and the Engram go to RAM, and 35 GB fits the 64 GB easily.
+The "n-gram" here is these embeddings, **not** n-gram speculative decoding.
+
+It uses the Qwen3.8 thinking template and sampling (`temp 1.0 / top_p 0.95 / top_k 20`, `preserve_thinking`
+on), but `reasoning_effort` takes `off`/`low`/`high`/`xhigh` (default `high`). `YYAMA_EFFORT` passes
+the value through unchanged, so Qwen3.8's `medium`/`none` don't apply here. llama.cpp gained Qwen4
+in **b12969** ([#33626](https://github.com/ggml-org/llama.cpp/pull/33626)); `yyama` refuses older
+builds. Not wired up yet: the built-in MTP head (its llama.cpp fixes were still landing in b13004–b13005)
+and swapping in a higher-precision Engram (`--ple`). Unsloth hasn't published benchmarks yet (the card
+says "being finalized"), so whether it beats Qwen3.8-27B is unconfirmed here.
 
 **`ornith` is Ornith-1.5-35B-A3B — an agentic coder on the MoE chassis.** It's Qwen3.5-35B-A3B
 post-trained for SWE and terminal-agent work (MIT), so it runs in the same 3B-active speed class
@@ -209,7 +232,7 @@ anything you tweak per-model or per-chat in the UI still wins.
 | family | aliases | defaults |
 |---|---|---|
 | Qwen3 thinking | `nano`, `nano-max`, `fast`, `coder`, `coder-max`, `reasoning`, `reasoning-max`, `ornith`, `mlx-reasoning`, `mlx-reasoning-max`, `mlx-ornith` | `temp 0.6, top_p 0.95, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
-| Qwen3.8 thinking | `qwen38-lite`, `qwen38`, `qwen38-q5`, `qwen38-max`, `bonsai`, `mlx-qwen38` | `temp 1.0, top_p 0.95, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
+| Qwen3.8 / Qwen4 thinking | `qwen38-lite`, `qwen38`, `qwen38-q5`, `qwen38-max`, `bonsai`, `qwen4-lite`, `qwen4`, `mlx-qwen38` | `temp 1.0, top_p 0.95, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
 | Qwen instruct | `reasoning-xl`, `mlx-fast`, `mlx-coder`, `mlx-xl` | `temp 0.7, top_p 0.8, top_k 20, repetition_penalty 1.1, repetition_context_size 256` |
 | Gemma | `gemma`, `gemma-max`, `gemma-pro`, `gemma-xl`, `vision`, `mtp`, `mtp-max` | `temp 1.0, top_p 0.95, top_k 64, repetition_penalty 1.1, repetition_context_size 256` |
 
@@ -310,7 +333,7 @@ the RAM half (DDR5 ≈ 60 GB/s vs the card's 500): a half-offloaded 27B lands in
 digits tok/s. That's the whole logic of the `12 GB GPU` column:
 
 - **Fully in VRAM, fast:** `nano`, `fast`, `gemma`, `vision`, `mtp` — the everyday set.
-- **MoE, experts in RAM, still fast:** `reasoning-max` (35B-A3B), `gemma-pro` (26B-A4B QAT),
+- **MoE, experts in RAM, still fast:** `reasoning-max` (35B-A3B), `qwen4` (35B-A3B, Engram in RAM too), `gemma-pro` (26B-A4B QAT),
   `reasoning-xl` (80B-A3B, 35.6 GB — fits the 64 GB comfortably). On this box there's no
   reason to run the low-RAM `reasoning` (Q2) cut: the Q4 `reasoning-max` costs nothing extra.
 - **Dense, split, slow but strong:** `qwen38-lite` (13.1 GB — only a couple of GB spill, so
@@ -472,7 +495,7 @@ llama.cpp (plain aliases):
 | `YYAMA_DRAFT` | none                | draft-model HF repo for speculative decoding (e.g. a 0.5B for the dense coder) |
 | `YYAMA_NGL`   | platform default    | GPU layers: blank = `-ngl 99` on macOS, nothing on Linux (llama.cpp's `-ngl auto` + `--fit` split the model); a number pins it |
 | `YYAMA_CPU_MOE` | auto (`--fit`)    | MoE experts kept in RAM: `all` (`--cpu-moe`) or `N` layers (`--n-cpu-moe N`) — see [Linux / NVIDIA](#linux--nvidia-cuda) |
-| `YYAMA_EFFORT` | model default      | Qwen3.8 `reasoning_effort` for the `qwen38*` aliases: `none`/`low`/`medium`/`high`/`xhigh` |
+| `YYAMA_EFFORT` | model default      | `reasoning_effort`: Qwen3.8 (`qwen38*`) takes `none`/`low`/`medium`/`high`/`xhigh`; Qwen4 (`qwen4*`) takes `off`/`low`/`high`/`xhigh` |
 | `YYAMA_CUDA_GRAPHS` | off on Linux    | `1` re-enables CUDA graphs; blank exports `GGML_CUDA_DISABLE_GRAPHS=1` to dodge the llama.app-build crash (see [Linux / NVIDIA](#linux--nvidia-cuda)) |
 
 > **Why K and V are split.** Setting `YYAMA_KV=q8_0` quantizes only the **value** cache and
