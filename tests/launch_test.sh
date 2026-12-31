@@ -8,7 +8,7 @@ set -eu
 
 YYAMA="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/yyama"
 export YYAMA_CONFIG=/dev/null YYAMA_WEBUI=0 YYAMA_HOST=127.0.0.1
-unset YYAMA_CTX YYAMA_KV YYAMA_KV_K YYAMA_NOMM YYAMA_DRAFT YYAMA_NGL YYAMA_CPU_MOE YYAMA_EFFORT YYAMA_CUDA_GRAPHS GGML_CUDA_DISABLE_GRAPHS 2>/dev/null || true
+unset YYAMA_CTX YYAMA_KV YYAMA_KV_K YYAMA_NOMM YYAMA_DRAFT YYAMA_NGL YYAMA_CPU_MOE YYAMA_MOE_CACHE YYAMA_MTP YYAMA_EFFORT YYAMA_CUDA_GRAPHS GGML_CUDA_DISABLE_GRAPHS 2>/dev/null || true
 
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
@@ -147,6 +147,39 @@ grep -q 'b12969' "$tmp/err" || fail "qwen4 old-build error should name b12969"
 grep -q 'garbage' "$tmp/err" && fail "qwen4 old-build error shouldn't claim garbage output"
 out=$(run Linux "$tmp/q4new" qwen4)
 has "$out" '-hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M' qwen4-new-build
+# 5e. Qwen4 speed flags (jeena.net/qwen4-35b-a3b). A build whose --help knows
+# --moe-cache-mib gets all experts in RAM + a 2800 MiB GPU expert cache + -ub 1024
+# (Linux only); b13005+ gets built-in MTP drafting, 1 token, without '-fit off'.
+mkdir -p "$tmp/q4mtp"
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo "version: 1.1.1 (build 13005, commit deadbeef)"; exit 0; }\n[ "$1" = --help ] && { echo "--moe-cache-mib N"; echo "-lm, --load-mode MODE"; exit 0; }\nprintf "llama-server"; printf " %%s" "$@"; echo\n' >"$tmp/q4mtp/llama-server"
+chmod +x "$tmp/q4mtp/llama-server"
+out=$(run Linux "$tmp/q4mtp" qwen4)
+has "$out" '--cpu-moe --moe-cache-mib 2800 -ub 1024' moe-cache
+has "$out" '--spec-type draft-mtp --spec-draft-n-max 1' qwen4-mtp
+hasnt "$out" '-fit off' qwen4-mtp-keeps-fit
+has "$out" '--no-mmproj-offload' qwen4-mmproj-cpu
+out=$(YYAMA_MOE_CACHE=4096 YYAMA_CPU_MOE=30 run Linux "$tmp/q4mtp" qwen4)
+has "$out" '--n-cpu-moe 30' moe-cache-own-split
+has "$out" '--moe-cache-mib 4096' moe-cache-size
+hasnt "$out" '--cpu-moe' moe-cache-own-split
+out=$(YYAMA_MOE_CACHE=0 YYAMA_MTP=0 run Linux "$tmp/q4mtp" qwen4)
+hasnt "$out" 'moe-cache' moe-cache-off
+hasnt "$out" 'spec-type' mtp-off
+out=$(YYAMA_MOE_CACHE=3000 run Linux "$tmp/q4mtp" reasoning-max)
+has "$out" '--cpu-moe --moe-cache-mib 3000' moe-cache-any-moe
+out=$(run Linux "$tmp/q4mtp" reasoning-max)
+hasnt "$out" 'moe-cache' moe-cache-opt-in-elsewhere
+out=$(run Darwin "$tmp/q4mtp" qwen4)
+hasnt "$out" 'moe-cache' moe-cache-not-on-mac
+hasnt "$out" 'no-mmproj-offload' mmproj-gpu-on-mac
+has "$out" '--spec-draft-n-max 1' qwen4-mtp-mac
+# b12969..b13004: model runs, but no MTP (with a note); no --moe-cache-mib in --help -> --fit.
+PATH="$tmp/q4new:$PATH" YYAMA_OS=Linux "$YYAMA" qwen4 2>"$tmp/err" >"$tmp/out" || true
+out=$(grep '^llama-server ' "$tmp/out")
+hasnt "$out" 'spec-type' qwen4-old-mtp
+hasnt "$out" 'moe-cache' qwen4-old-moe-cache
+grep -q 'b13005' "$tmp/err" || fail "qwen4 should say MTP needs b13005"
+grep -q 'moe-cache-mib' "$tmp/err" || fail "qwen4 should say the expert cache was skipped"
 out=$(run Linux "$tmp/split" gemma-xl)
 has "$out" '-hf unsloth/gemma-4-31B-it-GGUF:UD-Q4_K_XL' gemma-xl
 

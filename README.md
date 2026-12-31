@@ -149,8 +149,17 @@ It uses the Qwen3.8 thinking template and sampling (`temp 1.0 / top_p 0.95 / top
 on), but `reasoning_effort` takes `off`/`low`/`high`/`xhigh` (default `high`). `YYAMA_EFFORT` passes
 the value through unchanged, so Qwen3.8's `medium`/`none` don't apply here. llama.cpp gained Qwen4
 in **b12969** ([#33626](https://github.com/ggml-org/llama.cpp/pull/33626)); `yyama` refuses older
-builds. Not wired up yet: the built-in MTP head (its llama.cpp fixes were still landing in b13004–b13005)
-and swapping in a higher-precision Engram (`--ple`). Unsloth hasn't published benchmarks yet (the card
+builds. On top of that, three speed settings from [a 12 GB-card write-up](https://jeena.net/qwen4-35b-a3b)
+(37 → ~71 tok/s there; details and what was left out are in
+[docs/notes/2026-12-11-qwen4-tuning.md](docs/notes/2026-12-11-qwen4-tuning.md)):
+- **Built-in MTP drafting** with one token per step (`--spec-type draft-mtp --spec-draft-n-max 1`).
+  Needs b13005+. Older builds skip it with a note. `YYAMA_MTP=0` turns it off.
+- **Linux: GPU expert cache.** All experts go to RAM and the GPU keeps the hot ones in a 2800 MiB
+  cache (`--cpu-moe --moe-cache-mib 2800 -ub 1024`). This replaces `--fit`'s fixed split.
+  `YYAMA_MOE_CACHE` sets the size (`0` turns it off). Builds without the flag fall back to `--fit`.
+- **Linux: vision encoder on the CPU** (`--no-mmproj-offload`), which gives back ~0.6 GB of VRAM.
+
+Not wired up yet: swapping in a higher-precision Engram (`--ple`). Unsloth hasn't published benchmarks yet (the card
 says "being finalized"), so whether it beats Qwen3.8-27B is unconfirmed here.
 
 **`ornith` is Ornith-1.5-35B-A3B — an agentic coder on the MoE chassis.** It's Qwen3.5-35B-A3B
@@ -495,6 +504,8 @@ llama.cpp (plain aliases):
 | `YYAMA_DRAFT` | none                | draft-model HF repo for speculative decoding (e.g. a 0.5B for the dense coder) |
 | `YYAMA_NGL`   | platform default    | GPU layers: blank = `-ngl 99` on macOS, nothing on Linux (llama.cpp's `-ngl auto` + `--fit` split the model); a number pins it |
 | `YYAMA_CPU_MOE` | auto (`--fit`)    | MoE experts kept in RAM: `all` (`--cpu-moe`) or `N` layers (`--n-cpu-moe N`) — see [Linux / NVIDIA](#linux--nvidia-cuda) |
+| `YYAMA_MOE_CACHE` | per model (`qwen4*`: 2800) | Linux: GPU cache in MiB for MoE experts kept in RAM (`--moe-cache-mib`, adds `--cpu-moe` unless `YYAMA_CPU_MOE` is set); `0` = off; try a number on any MoE |
+| `YYAMA_MTP`   | per model (`qwen4*`: on) | `0` turns off the built-in MTP speculative drafting |
 | `YYAMA_EFFORT` | model default      | `reasoning_effort`: Qwen3.8 (`qwen38*`) takes `none`/`low`/`medium`/`high`/`xhigh`; Qwen4 (`qwen4*`) takes `off`/`low`/`high`/`xhigh` |
 | `YYAMA_CUDA_GRAPHS` | off on Linux    | `1` re-enables CUDA graphs; blank exports `GGML_CUDA_DISABLE_GRAPHS=1` to dodge the llama.app-build crash (see [Linux / NVIDIA](#linux--nvidia-cuda)) |
 

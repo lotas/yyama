@@ -86,6 +86,8 @@ CONFIG="${YYAMA_CONFIG:-$HOME/.config/yyama.conf}"
 : "${YYAMA_DRAFT:=}" # optional draft-model repo for speculative decoding
 : "${YYAMA_NGL:=}"     # GPU layers: blank = platform default (macOS all; Linux auto-fit)
 : "${YYAMA_CPU_MOE:=}" # MoE experts kept in RAM: blank = --fit decides; N layers; 'all'
+: "${YYAMA_MOE_CACHE:=}" # Linux: GPU cache (MiB) for MoE experts kept in RAM; blank = per-model, 0 = off
+: "${YYAMA_MTP:=}"       # blank = per-model built-in MTP drafting (qwen4); 0 = off
 : "${YYAMA_EFFORT:=}"  # Qwen3.8 reasoning_effort: none|low|medium|high|xhigh (blank = model default)
 : "${YYAMA_CUDA_GRAPHS:=}" # Linux: blank/0 = CUDA graphs OFF (crash workaround, see below); 1 = on
 # MLX knobs ---------------------------------------------------------------
@@ -170,16 +172,26 @@ lan_ip() {
 #   new (semver):  version: 1.0.0 (build 12726, commit abc1234)
 #   old:           version: 11556 (abc1234)
 # Unparseable output doesn't block.
-check_llama_build() {
-  [ -n "$MIN_BUILD" ] || return 0
+llama_build() {
   _v=$($1 --version 2>&1 | grep '^version:' | head -n 1)
   _b=$(printf '%s' "$_v" | sed -n 's/.*(build \([0-9][0-9]*\).*/\1/p')
   [ -n "$_b" ] || _b=$(printf '%s' "$_v" | sed -n 's/^version: *\([0-9][0-9]*\) .*/\1/p')
+  printf '%s' "$_b"
+}
+check_llama_build() {
+  [ -n "$MIN_BUILD" ] || [ -n "$SPEC_MIN_BUILD" ] || return 0
+  _b=$(llama_build "$1")
   [ -n "$_b" ] || return 0
-  if [ "$_b" -lt "$MIN_BUILD" ]; then
+  if [ -n "$MIN_BUILD" ] && [ "$_b" -lt "$MIN_BUILD" ]; then
     echo "error: '$MODEL' needs llama.cpp build >= b$MIN_BUILD (found b$_b); ${MIN_BUILD_WHY:-older builds}" >&2
     echo "       ${MIN_BUILD_WHY2:-load its weights without error but produce garbage.} Upgrade llama.cpp." >&2
     exit 1
+  fi
+  # Optional speculative flags (SPEC) that need a newer build than the model
+  # itself: drop them with a note instead of refusing to start.
+  if [ -n "$SPEC" ] && [ -n "$SPEC_MIN_BUILD" ] && [ "$_b" -lt "$SPEC_MIN_BUILD" ]; then
+    echo "yyama: llama.cpp b$_b < b$SPEC_MIN_BUILD -- skipping MTP drafting for '$MODEL' (upgrade for the speed-up)." >&2
+    SPEC=""
   fi
 }
 
@@ -187,11 +199,26 @@ check_llama_build() {
 # --load-mode (mmap+mlock = the old mmap-by-default plus --mlock), and reject the
 # old flag outright ("invalid argument: --mlock"); older builds only know
 # --mlock. Probe --help once rather than guess a cut-over build number.
+#
+# Same probe for the MoE GPU expert cache (--moe-cache-mib): on a build without
+# it the cache flags (MOECACHE) are dropped and --fit splits the experts as
+# before. Both optional flag sets (MOECACHE, SPEC) are appended to EXTRA here.
 llama_compat() {
-  case " $COMMON " in *" --mlock "*) ;; *) return 0 ;; esac
-  if $1 --help 2>&1 | grep -q -- '--load-mode'; then
-    COMMON=$(printf '%s' "$COMMON" | sed 's/--mlock/--load-mode mmap+mlock/')
+  case " $COMMON " in *" --mlock "*) _need=1 ;; *) _need= ;; esac
+  [ -n "$MOECACHE" ] && _need=1
+  if [ -n "$_need" ]; then
+    _help=$($1 --help 2>&1)
+    case " $COMMON " in *" --mlock "*)
+      if printf '%s' "$_help" | grep -q -- '--load-mode'; then
+        COMMON=$(printf '%s' "$COMMON" | sed 's/--mlock/--load-mode mmap+mlock/')
+      fi ;;
+    esac
+    if [ -n "$MOECACHE" ] && ! printf '%s' "$_help" | grep -q -- '--moe-cache-mib'; then
+      echo "yyama: this llama.cpp has no --moe-cache-mib; leaving the MoE split to --fit (upgrade for the GPU expert cache)." >&2
+      MOECACHE=""
+    fi
   fi
+  EXTRA="$EXTRA $MOECACHE $SPEC"
 }
 
 llama_cmd() {
@@ -312,6 +339,13 @@ YYAMA_CACHE="${YYAMA_CACHE:-$HOME/.cache/yyama}"
 # N = the first N layers' experts; 'all' = every expert. On a 12GB card with 64GB
 # RAM, 'all' is the safe manual setting for the 35B-A3B / 26B-A4B / 80B-A3B MoEs:
 #YYAMA_CPU_MOE="${YYAMA_CPU_MOE:-}"
+# GPU cache (MiB) for the MoE experts kept in RAM: the hot experts get cached on
+# the GPU (needs a recent llama.cpp; older builds fall back to --fit). Blank =
+# per-model default (qwen4*: 2800 on Linux); 0 = off; set a number to try it on
+# reasoning-max / gemma-pro / reasoning-xl too. Ignored on macOS:
+#YYAMA_MOE_CACHE="${YYAMA_MOE_CACHE:-}"
+# Built-in MTP speculative drafting (qwen4*, b13005+). Blank = on; 0 = off:
+#YYAMA_MTP="${YYAMA_MTP:-}"
 
 # Qwen3.8 reasoning effort (qwen38 aliases): none | low | medium | high | xhigh.
 # Blank = the model's default (xhigh -- it thinks long; medium suits agent loops).
@@ -360,6 +394,8 @@ EOF
   echo "  YYAMA_DRAFT    = ${YYAMA_DRAFT:-(none)}"
   echo "  YYAMA_NGL      = ${YYAMA_NGL:-(platform default: macOS all, Linux auto-fit)}"
   echo "  YYAMA_CPU_MOE  = ${YYAMA_CPU_MOE:-(auto via --fit)}"
+  [ "$YYAMA_OS" = Darwin ] || echo "  YYAMA_MOE_CACHE = ${YYAMA_MOE_CACHE:-(per-model: qwen4 2800 MiB)}"
+  echo "  YYAMA_MTP      = ${YYAMA_MTP:-(per-model: qwen4 on)}"
   echo "  YYAMA_EFFORT   = ${YYAMA_EFFORT:-(model default)}  (qwen38 reasoning_effort)"
   [ "$YYAMA_OS" = Darwin ] || echo "  YYAMA_CUDA_GRAPHS = ${YYAMA_CUDA_GRAPHS:-(off: GGML_CUDA_DISABLE_GRAPHS=1, crash workaround)}"
   echo "  -- MLX --"
@@ -669,6 +705,10 @@ launch_webui() {
 # --- llama.cpp backend ---------------------------------------------------
 run_llama() {
   EXTRA=""
+  MOE_CACHE_DEFAULT="" # per-model MiB for the Linux GPU expert cache (YYAMA_MOE_CACHE)
+  MOECACHE=""
+  SPEC=""              # per-model speculative flags, gated on SPEC_MIN_BUILD
+  SPEC_MIN_BUILD=""
   MIN_BUILD=""
   MIN_BUILD_WHY=""
   MIN_BUILD_WHY2=""
@@ -769,12 +809,27 @@ run_llama() {
     # template as Qwen3.8: preserve_thinking (on by default) + reasoning_effort,
     # but Qwen4's levels are off|low|high|xhigh (default high).
     # Support landed in b12969 (ggml-org/llama.cpp#33626); older builds don't
-    # know the architecture.
+    # know the architecture. On master the Engram is also read lazily from the
+    # mmap'd file (--lazy-mode defaults to auto: on for tensors > 4 GiB), so it
+    # doesn't even need to be resident.
+    #
+    # Speed tricks from https://jeena.net/qwen4-35b-a3b (RTX 3060 12GB:
+    # 37 -> 60 -> 71 tok/s), see docs/notes/2026-12-11-qwen4-tuning.md:
+    # - Linux: all experts in RAM + a 2800 MiB GPU LRU cache of the hot ones
+    #   (-cmoe --moe-cache-mib 2800 -ub 1024) instead of --fit's static split.
+    # - Built-in MTP head as the drafter, ONE token per step (not $MTP's 4, and
+    #   without its '-fit off', which would break the Linux VRAM/RAM split).
+    #   Needs the MTP fixes from b13005; older builds just skip it.
+    # - Linux: vision encoder on CPU (--no-mmproj-offload), ~0.6GB VRAM back.
     case "$MODEL" in
     qwen4) HF="unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M" ;;
     qwen4-lite) HF="unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL" ;;
     esac
     EXTRA="-ot per_layer_token_embd=CPU $THINK38"
+    [ "$YYAMA_OS" = Darwin ] || EXTRA="$EXTRA --no-mmproj-offload"
+    MOE_CACHE_DEFAULT=2800
+    SPEC="--spec-type draft-mtp --spec-draft-n-max 1"
+    SPEC_MIN_BUILD=13005
     MIN_BUILD=12969
     MIN_BUILD_WHY="older builds"
     MIN_BUILD_WHY2="don't know the Qwen4 architecture."
@@ -837,6 +892,18 @@ run_llama() {
   esac
 
   CTX=$(default_ctx "$MODEL")
+
+  # MoE GPU expert cache (Linux/CUDA; meaningless on unified memory). Every
+  # expert lives in RAM (--cpu-moe, unless YYAMA_CPU_MOE already chose a split)
+  # and the GPU keeps an LRU cache of the hot ones; -ub 1024 is the largest
+  # ubatch that fit beside a 2800 MiB cache on a 12GB card. llama_compat drops
+  # it on builds without --moe-cache-mib.
+  _mc=${YYAMA_MOE_CACHE:-$MOE_CACHE_DEFAULT}
+  if [ "$YYAMA_OS" != Darwin ] && [ -n "$_mc" ] && [ "$_mc" != 0 ]; then
+    MOECACHE="--moe-cache-mib $_mc -ub 1024"
+    [ -n "$YYAMA_CPU_MOE" ] || MOECACHE="--cpu-moe $MOECACHE"
+  fi
+  [ "$YYAMA_MTP" = 0 ] && SPEC=""
 
   # Context-size override (YYAMA_CTX). 'max' -> 0, which makes llama.cpp load the
   # model's full trained window (n_ctx_train) straight from the GGUF -- so it stays
